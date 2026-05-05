@@ -137,7 +137,8 @@ def main():
     os.makedirs(cfg.model_dir, exist_ok=True)
 
     # Data config
-    cfg.split_json = os.path.join(cfg.data_root, "filtered_data.json")
+    cfg.split_json = os.path.join(cfg.data_root, "train_val_test_split.json")
+    cfg.cad_vec_z_dir = os.path.join(cfg.data_root, "cad_vec_z")
 
     # Create trainer
     tr_agent = TrainerContrastive(cfg)

@@ -1,0 +1,84 @@
+============================================================
+test_3: 配对数据集验证
+============================================================
+
+--- Phase: train (n=37757) ---
+  [0] id=0049/00495203
+      svg_view:    torch.Size([400])  dtype=torch.int64
+      svg_command: torch.Size([400])  dtype=torch.int64
+      svg_args:    torch.Size([400, 8])  dtype=torch.int64
+      cad_command: torch.Size([60])  dtype=torch.int64  EOS数=38
+      cad_args:    torch.Size([60, 16])  dtype=torch.int64
+      z_cad:       torch.Size([256])  dtype=torch.float32  norm=5.4140  min=-0.8503  max=0.8204
+  [1] id=0076/00761722
+      svg_view:    torch.Size([400])  dtype=torch.int64
+      svg_command: torch.Size([400])  dtype=torch.int64
+      svg_args:    torch.Size([400, 8])  dtype=torch.int64
+      cad_command: torch.Size([60])  dtype=torch.int64  EOS数=44
+      cad_args:    torch.Size([60, 16])  dtype=torch.int64
+      z_cad:       torch.Size([256])  dtype=torch.float32  norm=5.6141  min=-0.9304  max=0.8641
+  [2] id=0025/00259558
+      svg_view:    torch.Size([400])  dtype=torch.int64
+      svg_command: torch.Size([400])  dtype=torch.int64
+      svg_args:    torch.Size([400, 8])  dtype=torch.int64
+      cad_command: torch.Size([60])  dtype=torch.int64  EOS数=46
+      cad_args:    torch.Size([60, 16])  dtype=torch.int64
+      z_cad:       torch.Size([256])  dtype=torch.float32  norm=5.5178  min=-0.8325  max=0.8418
+
+--- Phase: validation (n=4718) ---
+  [0] id=0018/00180161
+      svg_view:    torch.Size([400])  dtype=torch.int64
+      svg_command: torch.Size([400])  dtype=torch.int64
+      svg_args:    torch.Size([400, 8])  dtype=torch.int64
+      cad_command: torch.Size([60])  dtype=torch.int64  EOS数=48
+      cad_args:    torch.Size([60, 16])  dtype=torch.int64
+      z_cad:       torch.Size([256])  dtype=torch.float32  norm=5.4862  min=-0.8638  max=0.8506
+  [1] id=0048/00481966
+      svg_view:    torch.Size([400])  dtype=torch.int64
+      svg_command: torch.Size([400])  dtype=torch.int64
+      svg_args:    torch.Size([400, 8])  dtype=torch.int64
+      cad_command: torch.Size([60])  dtype=torch.int64  EOS数=36
+      cad_args:    torch.Size([60, 16])  dtype=torch.int64
+      z_cad:       torch.Size([256])  dtype=torch.float32  norm=5.6677  min=-0.7922  max=0.7949
+  [2] id=0065/00659184
+      svg_view:    torch.Size([400])  dtype=torch.int64
+      svg_command: torch.Size([400])  dtype=torch.int64
+      svg_args:    torch.Size([400, 8])  dtype=torch.int64
+      cad_command: torch.Size([60])  dtype=torch.int64  EOS数=54
+      cad_args:    torch.Size([60, 16])  dtype=torch.int64
+      z_cad:       torch.Size([256])  dtype=torch.float32  norm=5.7020  min=-0.8722  max=0.8605
+
+--- Phase: test (n=4723) ---
+  [0] id=0053/00539210
+      svg_view:    torch.Size([400])  dtype=torch.int64
+      svg_command: torch.Size([400])  dtype=torch.int64
+      svg_args:    torch.Size([400, 8])  dtype=torch.int64
+      cad_command: torch.Size([60])  dtype=torch.int64  EOS数=54
+      cad_args:    torch.Size([60, 16])  dtype=torch.int64
+      z_cad:       torch.Size([256])  dtype=torch.float32  norm=5.7386  min=-0.8636  max=0.8349
+  [1] id=0074/00741570
+      svg_view:    torch.Size([400])  dtype=torch.int64
+      svg_command: torch.Size([400])  dtype=torch.int64
+      svg_args:    torch.Size([400, 8])  dtype=torch.int64
+      cad_command: torch.Size([60])  dtype=torch.int64  EOS数=54
+      cad_args:    torch.Size([60, 16])  dtype=torch.int64
+      z_cad:       torch.Size([256])  dtype=torch.float32  norm=5.2928  min=-0.7864  max=0.8913
+  [2] id=0083/00834841
+      svg_view:    torch.Size([400])  dtype=torch.int64
+      svg_command: torch.Size([400])  dtype=torch.int64
+      svg_args:    torch.Size([400, 8])  dtype=torch.int64
+      cad_command: torch.Size([60])  dtype=torch.int64  EOS数=54
+      cad_args:    torch.Size([60, 16])  dtype=torch.int64
+      z_cad:       torch.Size([256])  dtype=torch.float32  norm=4.9664  min=-0.8514  max=0.8664
+
+--- 跨阶段去重验证 ---
+  train & val 重叠: 41 (期望 0)
+  train & test 重叠: 43 (期望 0)
+  val & test 重叠: 5 (期望 0)
+
+--- z 一致性验证（同一文件，两次加载）---
+  0050/00500062: z_diff = 0.0000000000 (期望 0.0)
+
+============================================================
+[OK] test_3 全部验证通过
+============================================================

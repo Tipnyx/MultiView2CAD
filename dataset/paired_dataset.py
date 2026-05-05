@@ -1,13 +1,12 @@
 """
-Paired dataset: loads SVG npy + CAD h5 data for contrastive learning.
+配对数据集：加载 SVG npy + CAD h5 + 预提取的 DeepCAD 潜向量 z，供对比学习使用。
 
-Data layout:
+数据目录结构：
     data/
-    ├── svg_vec/{first_4_digits}/{data_id}.npy   shape (400, 10) float64
-    ├── cad_vec/{first_4_digits}/{data_id}.h5    shape (var, 17) int64
-    └── filtered_data.json                        {"easy_true": [...], "medium_true": [...], "hard_true": [...], "false": [...]}
-
-We use all three 'true' splits concatenated for training.
+    ├── svg_vec/{前4位}/{id}.npy       shape (400, 10) float64
+    ├── cad_vec/{前4位}/{id}.h5        shape (var, 17) int64
+    ├── cad_vec_z/{前4位}/{id}.h5      key: "cad_vec_z", shape (256,) float32
+    └── train_val_test_split.json       {"train": [...], "validation": [...], "test": [...]}
 """
 import torch
 from torch.utils.data import Dataset, DataLoader
@@ -61,66 +60,54 @@ def get_dataloader(phase, config, shuffle=None):
 
 
 class PairedDataset(Dataset):
-    """Dataset that loads SVG (npy) + CAD (h5) pairs, with pre-extracted DeepCAD z vectors."""
+    """配对数据集：同时加载 SVG npy、CAD h5 和预提取的 DeepCAD 潜向量 z。
+
+    数据 ID 格式为 "0000/00000007"（子目录/文件名），
+    分别对应 svg_vec/0000/00000007.npy、cad_vec/0000/00000007.h5、
+    cad_vec_z/0000/00000007.h5。
+    """
 
     def __init__(self, phase, config):
-        """加载配对的 SVG + CAD 数据集。
+        """初始化配对数据集。
 
         Args:
             phase: 数据阶段（'train' / 'validation' / 'test'）
-            config: 配置对象，需包含 data_root, input_option, split_json 等
+            config: 配置对象，需包含:
+                - data_root: data 根目录
+                - input_option: "1x" / "3x" / "4x"
+                - split_json: train_val_test_split.json 路径
+                - cad_vec_z_dir: 预提取潜向量目录（默认 data/cad_vec_z）
         """
         super().__init__()
         self.svg_dir = os.path.join(config.data_root, "svg_vec")
         self.cad_dir = os.path.join(config.data_root, "cad_vec")
+        self.cad_vec_z_dir = getattr(config, 'cad_vec_z_dir',
+                                      os.path.join(config.data_root, "cad_vec_z"))
         self.input_option = config.input_option
         self.cad_max_total_len = CAD_MAX_TOTAL_LEN
 
-        # Load split info
-        if hasattr(config, 'z_h5_path') and config.z_h5_path and os.path.exists(config.z_h5_path):
-            self.use_precomputed_z = True
-            self._load_precomputed_z(config.z_h5_path, phase)
-        else:
-            self.use_precomputed_z = False
-
-        # Load data IDs
+        # 加载 split 中的 data_id 列表
         if hasattr(config, 'split_json') and config.split_json:
             split_path = config.split_json
         else:
-            split_path = os.path.join(config.data_root, "filtered_data.json")
+            split_path = os.path.join(config.data_root, "train_val_test_split.json")
 
         if os.path.basename(split_path) == "filtered_data.json":
-            if hasattr(config, 'phase_categories') and config.phase_categories:
-                self.data_ids = build_data_id_list(split_path, config.phase_categories)
-            else:
-                self.data_ids = build_data_id_list(split_path)
+            # 兼容旧格式：按类别拼接
+            cats = getattr(config, 'phase_categories',
+                           ('easy_true', 'medium_true', 'hard_true'))
+            self.data_ids = build_data_id_list(split_path, cats)
         else:
             with open(split_path, 'r') as f:
                 split_data = json.load(f)
             self.data_ids = split_data[phase]
 
-    def _load_precomputed_z(self, z_h5_path, phase):
-        """从 h5 文件加载预计算的 DeepCAD 潜向量 z。
-
-        Args:
-            z_h5_path: h5 文件路径
-            phase: 数据阶段，用于读取对应的 zs 和 ids 数据集
-        """
-        with h5py.File(z_h5_path, 'r') as f:
-            zs = f[f'{phase}_zs'][:]
-            ids = f[f'{phase}_ids'][:]
-        self.z_dict = {i.decode('utf-8') if isinstance(i, bytes) else i: z for i, z in zip(ids, zs)}
-
     def _find_file(self, base_dir, data_id, ext):
         """根据 data_id 在子目录中查找文件。
 
-        支持两种 data_id 格式：
-        - "00000007"（纯文件名，子目录取前 4 位）
-        - "0049/00495203"（子目录/文件名）
-
         Args:
             base_dir: 基础目录路径
-            data_id: 数据 ID
+            data_id: 数据 ID（"0000/00000007" 或 "00000007"）
             ext: 文件扩展名
 
         Returns:
@@ -139,7 +126,6 @@ class PairedDataset(Dataset):
         path = os.path.join(base_dir, sub, filename + ext)
         if os.path.exists(path):
             return path
-        # Fallback: search all subdirs
         for sub in os.listdir(base_dir):
             p = os.path.join(base_dir, sub, filename + ext)
             if os.path.exists(p):
@@ -151,7 +137,7 @@ class PairedDataset(Dataset):
         return len(self.data_ids)
 
     def _load_svg(self, data_id):
-        """加载并解析 SVG npy 文件，根据 input_option 提取不同数量的视图。
+        """加载 SVG npy 文件，根据 input_option 提取视图。
 
         Args:
             data_id: 数据 ID
@@ -182,7 +168,7 @@ class PairedDataset(Dataset):
         }
 
     def _load_cad(self, data_id):
-        """加载并解析 CAD h5 文件，进行 padding 或截断到固定长度。
+        """加载 CAD h5 文件，padding 到固定长度。
 
         Args:
             data_id: 数据 ID
@@ -200,69 +186,84 @@ class PairedDataset(Dataset):
         elif pad_len < 0:
             cad_vec = cad_vec[:self.cad_max_total_len]
 
-        command = cad_vec[:, 0]
-        args = cad_vec[:, 1:]
         return {
-            "command": torch.tensor(command, dtype=torch.long),
-            "args": torch.tensor(args, dtype=torch.long),
+            "command": torch.tensor(cad_vec[:, 0], dtype=torch.long),
+            "args": torch.tensor(cad_vec[:, 1:], dtype=torch.long),
         }
 
+    def _load_cad_z(self, data_id):
+        """从预提取的 cad_vec_z 目录加载 DeepCAD 潜向量。
+
+        Args:
+            data_id: 数据 ID
+
+        Returns:
+            FloatTensor，shape (256,)
+        """
+        h5_path = self._find_file(self.cad_vec_z_dir, data_id, ".h5")
+        with h5py.File(h5_path, "r") as fp:
+            z = fp["cad_vec_z"][:]
+        return torch.tensor(z, dtype=torch.float32)
+
     def __getitem__(self, index):
-        """根据索引获取一对 SVG 和 CAD 数据。
+        """获取一对 SVG、CAD 及预提取潜向量。
 
         Args:
             index: 样本索引
 
         Returns:
-            dict，包含 svg_view, svg_command, svg_args, cad_command, cad_args, id，
-            如果启用了预计算 z 则还包含 z_cad
+            dict:
+                - svg_view: (S_svg,) long
+                - svg_command: (S_svg,) long
+                - svg_args: (S_svg, 8) long
+                - cad_command: (S_cad,) long
+                - cad_args: (S_cad, 16) long
+                - z_cad: (256,) float32 — DeepCAD 预提取的潜向量
+                - id: str
         """
         data_id = self.data_ids[index]
         svg_data = self._load_svg(data_id)
         cad_data = self._load_cad(data_id)
+        z_cad = self._load_cad_z(data_id)
 
-        result = {
+        return {
             "svg_view": svg_data["view"],
             "svg_command": svg_data["command"],
             "svg_args": svg_data["args"],
             "cad_command": cad_data["command"],
             "cad_args": cad_data["args"],
+            "z_cad": z_cad,
             "id": data_id,
         }
 
-        if self.use_precomputed_z:
-            z = self.z_dict.get(data_id)
-            if z is None:
-                raise KeyError(f"Missing precomputed z for {data_id}")
-            result["z_cad"] = torch.tensor(z, dtype=torch.float32)
 
-        return result
-
-
-# ---- quick test ----
+# ---- 快速验证 ----
 if __name__ == '__main__':
     import sys
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
     class _TestConfig:
         data_root = "data"
+        cad_vec_z_dir = "data/cad_vec_z"
         input_option = "4x"
         batch_size = 4
         num_workers = 0
-        split_json = None
-        phase_categories = None
-        z_h5_path = None
+        split_json = "data/train_val_test_split.json"
 
     cfg = _TestConfig()
-    ds = PairedDataset(None, cfg)
-    print(f"Dataset size: {len(ds)}")
-    for i in range(min(3, len(ds))):
-        item = ds[i]
-        print(f"\nSample {i}: id={item['id']}")
-        print(f"  svg_view:    {item['svg_view'].shape}")
-        print(f"  svg_command: {item['svg_command'].shape}")
-        print(f"  svg_args:    {item['svg_args'].shape}")
-        print(f"  cad_command: {item['cad_command'].shape}")
-        print(f"  cad_args:    {item['cad_args'].shape}")
-        if "z_cad" in item:
-            print(f"  z_cad:       {item['z_cad'].shape}, first 5: {item['z_cad'][:5]}")
+    for phase in ['train', 'validation', 'test']:
+        ds = PairedDataset(phase, cfg)
+        print(f"\n{'='*50}")
+        print(f"Phase: {phase}, Samples: {len(ds)}")
+        for i in range(min(2, len(ds))):
+            item = ds[i]
+            print(f"  [{i}] id={item['id']}")
+            print(f"      svg_view:    {item['svg_view'].shape}")
+            print(f"      svg_command: {item['svg_command'].shape}")
+            print(f"      svg_args:    {item['svg_args'].shape}")
+            print(f"      cad_command: {item['cad_command'].shape}")
+            print(f"      cad_args:    {item['cad_args'].shape}")
+            print(f"      z_cad:       {item['z_cad'].shape}, "
+                  f"norm={item['z_cad'].norm().item():.4f}, "
+                  f"first3={item['z_cad'][:3].tolist()}")
+    print(f"\n[OK] 配对数据集验证通过")
