@@ -1,5 +1,5 @@
 """
-测试 Step 1（分批版）：加载 DeepCAD 预训练权重，分批测试 CAD 数据的重建准确率。
+测试 Step 1（分批版）：加载 DeepCAD 预训练权重，分批测试 CAD 数据的重建准确率（命令 + 参数）。
 """
 import sys
 import os
@@ -37,15 +37,7 @@ class TestConfig:
 
 
 def gather_cad_files(data_dir, limit=None):
-    """收集 CAD h5 文件路径。
-
-    Args:
-        data_dir: data 根目录
-        limit: 最多收集的文件数，None 表示全部
-
-    Returns:
-        文件路径列表
-    """
+    """收集 CAD h5 文件路径。"""
     cad_dir = os.path.join(data_dir, "cad_vec")
     files = []
     for sub in sorted(os.listdir(cad_dir)):
@@ -63,15 +55,9 @@ def gather_cad_files(data_dir, limit=None):
 def load_one_cad(path, max_len=CAD_MAX_TOTAL_LEN):
     """加载单个 CAD h5 文件并 pad 到统一长度。
 
-    Args:
-        path: h5 文件路径
-        max_len: 统一后的序列长度
-
     Returns:
         tuple: (command, args, valid_len)
-            - command: (max_len,) long
-            - args: (max_len, n_args) long
-            - valid_len: int
+            valid_len = 有效命令长度（EOS 首次出现位置，包含 EOS 本身）
     """
     with h5py.File(path, 'r') as fp:
         vec = fp['vec'][:]
@@ -88,9 +74,62 @@ def load_one_cad(path, max_len=CAD_MAX_TOTAL_LEN):
     return command, args, valid_len
 
 
+def compute_accuracies(pred_cmd, pred_args, gt_cmd, gt_args, valid_len, cmd_mask, tolerance=3):
+    """计算单个样本的命令准确率和参数准确率。
+
+    命令准确率: EOS 之前（含 EOS）的命令匹配比例。
+
+    参数准确率: 在命令预测正确的位置上，逐参数检查是否在容差范围内。
+        - 一般命令：|pred - gt| < tolerance 即算正确
+        - Ext 命令：最后 2 个参数需精确匹配（容差 0）
+        - Arc 命令：第 4 个参数（索引 3）需精确匹配
+        - 无效参数（指令不关心的参数）通过 CAD_CMD_ARGS_MASK 排除
+
+    Args:
+        pred_cmd: (S,) 预测命令
+        pred_args: (S, n_args) 预测参数
+        gt_cmd: (S,) 真实命令
+        gt_args: (S, n_args) 真实参数
+        valid_len: 有效长度
+        cmd_mask: CAD_CMD_ARGS_MASK (n_commands, n_args)
+        tolerance: 参数容差，默认 3
+
+    Returns:
+        tuple: (cmd_acc, param_acc)
+    """
+    # ---- 命令准确率 ----
+    cmd_correct = (pred_cmd[:valid_len] == gt_cmd[:valid_len]).sum()
+    cmd_acc = cmd_correct / valid_len
+
+    # ---- 参数准确率 ----
+    param_correct_list = []
+    for j in range(valid_len):
+        cmd = gt_cmd[j]
+        if cmd in [CAD_SOL_IDX, CAD_EOS_IDX]:
+            continue  # SOL/EOS 无参数，不参与参数准确率计算
+        if pred_cmd[j] != cmd:
+            continue  # 命令预测错了，参数不参与计算
+
+        tole = np.abs(pred_args[j] - gt_args[j]) < tolerance
+        tole = tole.astype(int)
+
+        # Ext 命令：最后 2 个参数需精确匹配
+        if cmd == CAD_EXT_IDX:
+            tole[-2:] = (pred_args[j] == gt_args[j]).astype(int)[-2:]
+        # Arc 命令：第 4 个参数需精确匹配
+        elif cmd == CAD_ARC_IDX:
+            tole[3] = (pred_args[j] == gt_args[j]).astype(int)[3]
+
+        valid = tole[cmd_mask[cmd].astype(bool)].tolist()
+        param_correct_list.extend(valid)
+
+    param_acc = np.mean(param_correct_list) if param_correct_list else 1.0
+    return cmd_acc, param_acc
+
+
 def main():
     print("=" * 60)
-    print("Step 1（分批版）: DeepCAD 权重加载 + 分批重建测试")
+    print("Step 1（分批版）: 命令 + 参数重建准确率验证")
     print("=" * 60)
 
     project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -99,32 +138,31 @@ def main():
     ckpt_path = os.path.join(project_root, "deepcad_ae_ckpt", "ckpt_epoch1000.pth")
     print(f"\n1. 加载检查点: {ckpt_path}")
     checkpoint = torch.load(ckpt_path, map_location='cpu')
-    ckpt_state = checkpoint['model_state_dict']
-    print(f"   检查点包含 {len(ckpt_state)} 个 key，训练 epoch: {checkpoint['clock']['epoch']}")
+    print(f"   检查点包含 {len(checkpoint['model_state_dict'])} 个 key，训练 epoch: {checkpoint['clock']['epoch']}")
 
     # 2. 构建模型并加载权重
     print("\n2. 构建模型并加载权重...")
     cfg = TestConfig()
     model = CADTransformer(cfg)
-    model.load_state_dict(ckpt_state, strict=True)
+    model.load_state_dict(checkpoint['model_state_dict'], strict=True)
     model.eval()
     print(f"   [OK] strict=True 加载成功")
 
     # 3. 收集文件
     data_dir = os.path.join(project_root, "data")
-    all_files = gather_cad_files(data_dir, limit=10000)
+    all_files = gather_cad_files(data_dir, limit=1000)
     total = len(all_files)
     print(f"\n3. 收集到 {total} 个 CAD 文件")
 
-    # 4. 分批加载并推理
-    batch_size = 128
-    print(f"\n4. 分批推理 (batch_size={batch_size})...")
+    # 4. 分批推理
+    batch_size = 8
+    max_len = CAD_MAX_TOTAL_LEN
+    cmd_mask = CAD_CMD_ARGS_MASK.astype(bool)
 
     all_results = []
-    all_imperfect = []
-    max_len = CAD_MAX_TOTAL_LEN
-
     n_batches = (total + batch_size - 1) // batch_size
+
+    print(f"\n4. 分批推理 (batch_size={batch_size})...")
 
     for batch_idx in tqdm(range(n_batches), desc="推理进度", unit="batch"):
         start = batch_idx * batch_size
@@ -132,7 +170,6 @@ def main():
         batch_files = all_files[start:end]
         B = len(batch_files)
 
-        # 加载当前 batch
         commands = np.zeros((B, max_len), dtype=np.int64)
         args = np.zeros((B, max_len, CAD_N_ARGS), dtype=np.int64)
         valid_lens = []
@@ -148,65 +185,44 @@ def main():
         commands_t = torch.tensor(commands, dtype=torch.long)
         args_t = torch.tensor(args, dtype=torch.long)
 
-        # 推理
         with torch.no_grad():
             out = model(commands_t, args_t, encode_mode=False)
-            pred_cmd = out['command_logits'].argmax(dim=-1).numpy()  # (B, S)
+            pred_cmd = out['command_logits'].argmax(dim=-1).numpy()    # (B, S)
+            pred_args = out['args_logits'].argmax(dim=-1).numpy() - 1  # (B, S, n_args), 还原 -1 偏移
 
-        # 统计
         for i in range(B):
-            vlen = valid_lens[i]
-            correct = (pred_cmd[i, :vlen] == commands[i, :vlen]).sum()
-            total_cmd = vlen
-            acc = correct / total_cmd
+            cmd_acc, param_acc = compute_accuracies(
+                pred_cmd[i], pred_args[i], commands[i], args[i],
+                valid_lens[i] + 1, cmd_mask, tolerance=3
+            )
 
             record = {
                 'file': file_names[i],
-                'valid_len': vlen,
-                'correct': correct,
-                'total': total_cmd,
-                'accuracy': round(acc, 6),
+                'valid_len': valid_lens[i],
+                'cmd_acc': round(cmd_acc, 6),
+                'param_acc': round(param_acc, 6),
             }
             all_results.append(record)
 
-            if acc < 1.0:
-                wrong_info = []
-                for p in range(vlen):
-                    if pred_cmd[i, p] != commands[i, p]:
-                        wrong_info.append(f"[{p}]{CAD_COMMANDS[pred_cmd[i,p].item()]}->{CAD_COMMANDS[commands[i,p].item()]}")
-                record['error_detail'] = ' '.join(wrong_info)
-                record['n_errors'] = len(wrong_info)
-                all_imperfect.append(record)
-
     # 5. 汇总
     df = pd.DataFrame(all_results)
-    accs = df['accuracy'].values
-
-    print(f"\n5. 汇总:")
-    print(f"   总样本数:        {len(df)}")
-    print(f"   平均准确率:      {accs.mean():.4f}")
-    print(f"   最低准确率:      {accs.min():.4f}")
-    print(f"   准确率 = 100%:   {(accs == 1.0).sum()}/{len(df)}")
-    print(f"   准确率 >= 95%:   {(accs >= 0.95).sum()}/{len(df)}")
-
-    if all_imperfect:
-        df_imperfect = pd.DataFrame(all_imperfect)
-        print(f"\n   准确率未达 100% 的样本: {len(df_imperfect)} 个")
-        print(df_imperfect[['file', 'valid_len', 'accuracy', 'n_errors', 'error_detail']].to_string(index=False))
-    else:
-        print(f"\n   准确率未达 100% 的样本: 无")
+    print(f"\n5. 汇总 ({total} 个样本):")
+    print(f"   平均命令准确率: {df['cmd_acc'].mean():.4f}")
+    print(f"   平均参数准确率: {df['param_acc'].mean():.4f}")
 
     # 6. 保存 Excel
-    out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)))
-    xlsx_path = os.path.join(out_dir, "step1_results.xlsx")
+    out_dir = os.path.dirname(os.path.abspath(__file__))
+    xlsx_path = os.path.join(out_dir, "step1_cmd_param_acc.xlsx")
     with pd.ExcelWriter(xlsx_path, engine='openpyxl') as writer:
-        df.to_excel(writer, sheet_name='全部样本', index=False)
-        if all_imperfect:
-            df_imperfect.to_excel(writer, sheet_name='未达100%', index=False)
+        df.to_excel(writer, sheet_name='重建准确率', index=False)
     print(f"\n6. 结果已保存至: {xlsx_path}")
 
+    # 7. 打印明细
+    print(f"\n7. 逐样本明细:")
+    print(df.to_string(index=False))
+
     print("\n" + "=" * 60)
-    print("Step 1 分批验证完成！")
+    print("Step 1 命令+参数验证完成！")
     print("=" * 60)
 
 
