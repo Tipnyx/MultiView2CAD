@@ -77,7 +77,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Contrastive Learning for SVG-to-CAD alignment")
 
     # Paths
-    parser.add_argument('--deepcad_ckpt', type=str, required=True,
+    parser.add_argument('--deepcad_ckpt', type=str, default='deepcad_ae_ckpt/ckpt_epoch1000.pth',
                         help='Path to DeepCAD pretrained AE checkpoint (.pth)')
     parser.add_argument('--data_root', type=str, default='data',
                         help='Root data directory (contains svg_vec/ and cad_vec/)')
@@ -89,9 +89,9 @@ def parse_args():
                         choices=['1x', '3x', '4x'])
 
     # Training
-    parser.add_argument('--batch_size', type=int, default=128)
+    parser.add_argument('--batch_size', type=int, default=64)
     parser.add_argument('--num_workers', type=int, default=4)
-    parser.add_argument('--nr_epochs', type=int, default=100)
+    parser.add_argument('--nr_epochs', type=int, default=1)
     parser.add_argument('--lr', type=float, default=1e-4)
     parser.add_argument('--temperature', type=float, default=0.07)
     parser.add_argument('--grad_clip', type=float, default=1.0)
@@ -159,7 +159,6 @@ def main():
 
     # Training loop
     clock = tr_agent.clock
-    val_iter = iter(val_loader)
 
     for e in range(clock.epoch, cfg.nr_epochs + 1):
         pbar = tqdm(train_loader)
@@ -172,17 +171,20 @@ def main():
                 for k, v in loss_dict.items()
             }))
 
-            # Validation
-            if clock.step % cfg.val_frequency == 0:
-                try:
-                    val_data = next(val_iter)
-                except StopIteration:
-                    val_iter = iter(val_loader)
-                    val_data = next(val_iter)
-                _, val_loss_dict = tr_agent.val_func(val_data)
-
             clock.tick()
             tr_agent.update_learning_rate()
+
+            # Full validation
+            if clock.step % cfg.val_frequency == 0:
+                val_metrics = {'loss_contrastive': [], 'pos_sim': [], 'neg_sim': [], 'margin': []}
+                for val_data in val_loader:
+                    _, vd = tr_agent.val_func(val_data)
+                    for k in val_metrics:
+                        val_metrics[k].append(vd[k].item() if torch.is_tensor(vd[k]) else vd[k])
+                val_avg = {k: np.mean(v) for k, v in val_metrics.items()}
+                print(f"\n  [VAL step={clock.step}] loss={val_avg['loss_contrastive']:.4f}  "
+                      f"pos_sim={val_avg['pos_sim']:.4f}  neg_sim={val_avg['neg_sim']:.4f}  "
+                      f"margin={val_avg['margin']:.4f}")
 
         clock.tock()
 

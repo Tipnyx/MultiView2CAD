@@ -160,12 +160,13 @@ class TrainerContrastive:
         self.loss_func = ContrastiveLoss(temperature=getattr(self.cfg, 'temperature', 0.07)).cuda()
 
     def set_optimizer(self, cfg):
-        """设置优化器（仅优化 SVG Encoder 参数）和学习率调度器。
+        """设置优化器（仅优化 SVG Encoder 参数）、AMP 和调度器。
 
         Args:
             cfg: 配置对象，需包含 lr 和 warmup_step
         """
         self.optimizer = optim.Adam(self.net.svg_encoder.parameters(), cfg.lr)
+        self.scaler = torch.cuda.amp.GradScaler()
         self.scheduler = SchedulerWrapper(self.optimizer, 1.0, getattr(cfg, 'warmup_step', 2000))
 
     def save_ckpt(self, name=None):
@@ -184,6 +185,7 @@ class TrainerContrastive:
             'clock': self.clock.make_checkpoint(),
             'svg_encoder_state_dict': self.net.svg_encoder.state_dict(),
             'optimizer_state_dict': self.optimizer.state_dict(),
+            'scaler_state_dict': self.scaler.state_dict(),
             'scheduler_state_dict': self.scheduler.state_dict(),
         }, save_path)
         print(f"Checkpoint saved to {save_path}")
@@ -207,21 +209,24 @@ class TrainerContrastive:
         print(f"Loading checkpoint from {load_path} ...")
         self.net.svg_encoder.load_state_dict(checkpoint['svg_encoder_state_dict'])
         self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+        self.scaler.load_state_dict(checkpoint['scaler_state_dict'])
         self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
         self.clock.restore_checkpoint(checkpoint['clock'])
 
     def update_network(self, loss_dict):
-        """执行反向传播和参数更新，支持梯度裁剪。
+        """执行反向传播和参数更新，支持梯度裁剪和 AMP。
 
         Args:
             loss_dict: 包含 "loss_contrastive" 的字典
         """
         loss = loss_dict["loss_contrastive"]
         self.optimizer.zero_grad()
-        loss.backward()
+        self.scaler.scale(loss).backward()
         if self.cfg.grad_clip is not None:
+            self.scaler.unscale_(self.optimizer)
             nn.utils.clip_grad_norm_(self.net.svg_encoder.parameters(), self.cfg.grad_clip)
-        self.optimizer.step()
+        self.scaler.step(self.optimizer)
+        self.scaler.update()
 
     def update_learning_rate(self):
         """更新学习率并记录到 TensorBoard。"""
@@ -240,7 +245,7 @@ class TrainerContrastive:
             tb.add_scalar(f"{prefix}/{k}", v.item() if torch.is_tensor(v) else v, self.clock.step)
 
     def train_func(self, data):
-        """执行一个训练步骤（前向传播 + 反向传播）。
+        """执行一个训练步骤（前向传播 + 反向传播），使用 AMP 混合精度节省显存。
 
         Args:
             data: 一个 batch 的数据字典，需包含 svg_view, svg_command, svg_args, z_cad
@@ -254,9 +259,10 @@ class TrainerContrastive:
         svg_args = data['svg_args'].cuda()
         z_cad = data['z_cad'].cuda()  # 预提取的潜向量，无需重编码
 
-        z_svg = self.net.forward_svg(svg_view, svg_command, svg_args)
+        with torch.cuda.amp.autocast():
+            z_svg = self.net.forward_svg(svg_view, svg_command, svg_args)
+            loss, loss_dict = self.loss_func(z_svg, z_cad)
 
-        loss, loss_dict = self.loss_func(z_svg, z_cad)
         self.update_network({"loss_contrastive": loss})
         if self.clock.step % 10 == 0:
             self.record_losses(loss_dict, 'train')
