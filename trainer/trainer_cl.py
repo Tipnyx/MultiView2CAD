@@ -192,10 +192,14 @@ class TrainerContrastive:
         """加载检查点，恢复时钟、SVG Encoder 权重、优化器和调度器状态。
 
         Args:
-            name: 检查点名称，'latest' 或 epoch 编号
+            name: 检查点名称，'latest'、epoch 编号或自定义名称
         """
-        name = name if name == 'latest' else f"ckpt_epoch{name}"
-        load_path = os.path.join(self.model_dir, f"{name}.pth")
+        if name == 'latest':
+            load_path = os.path.join(self.model_dir, f"{name}.pth")
+        elif os.path.exists(os.path.join(self.model_dir, f"{name}.pth")):
+            load_path = os.path.join(self.model_dir, f"{name}.pth")
+        else:
+            load_path = os.path.join(self.model_dir, f"ckpt_epoch{name}.pth")
         if not os.path.exists(load_path):
             raise ValueError(f"Checkpoint {load_path} not exists.")
 
