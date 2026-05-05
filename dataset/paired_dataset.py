@@ -55,7 +55,7 @@ def get_dataloader(phase, config, shuffle=None):
         batch_size=config.batch_size,
         shuffle=is_shuffle,
         num_workers=config.num_workers,
-        worker_init_fn=np.random.seed if hasattr(np.random, 'seed') else None
+        worker_init_fn=None
     )
     return dataloader
 
@@ -112,7 +112,11 @@ class PairedDataset(Dataset):
         self.z_dict = {i.decode('utf-8') if isinstance(i, bytes) else i: z for i, z in zip(ids, zs)}
 
     def _find_file(self, base_dir, data_id, ext):
-        """根据 data_id 在子目录中查找文件（data_id 前 4 位为子目录名）。
+        """根据 data_id 在子目录中查找文件。
+
+        支持两种 data_id 格式：
+        - "00000007"（纯文件名，子目录取前 4 位）
+        - "0049/00495203"（子目录/文件名）
 
         Args:
             base_dir: 基础目录路径
@@ -125,13 +129,19 @@ class PairedDataset(Dataset):
         Raises:
             FileNotFoundError: 文件不存在时抛出
         """
-        sub = data_id[:4]
-        path = os.path.join(base_dir, sub, data_id + ext)
+        if '/' in data_id:
+            parts = data_id.split('/')
+            sub = parts[0]
+            filename = parts[1]
+        else:
+            sub = data_id[:4]
+            filename = data_id
+        path = os.path.join(base_dir, sub, filename + ext)
         if os.path.exists(path):
             return path
         # Fallback: search all subdirs
         for sub in os.listdir(base_dir):
-            p = os.path.join(base_dir, sub, data_id + ext)
+            p = os.path.join(base_dir, sub, filename + ext)
             if os.path.exists(p):
                 return p
         raise FileNotFoundError(f"Cannot find {data_id}{ext} in {base_dir}")
