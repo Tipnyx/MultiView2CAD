@@ -75,8 +75,9 @@ class ContrastiveModel(nn.Module):
         if self.cad_decoder is None:
             raise RuntimeError("cad_decoder not set. Call set_decoder() first.")
         with torch.no_grad():
-            out_logits = self.cad_decoder(z_svg)
-        return out_logits
+            # Decoder 返回 tuple (command_logits, args_logits)
+            command_logits, args_logits = self.cad_decoder(z_svg)
+        return {"command_logits": command_logits, "args_logits": args_logits}
 
     def set_decoder(self, decoder):
         """设置预训练的 DeepCAD Decoder 并冻结其参数。

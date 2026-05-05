@@ -1,0 +1,40 @@
+============================================================
+test_4: 完整管线验证
+SVG编码→对比损失→反向传播→解码推理
+============================================================
+
+1. 模型构建完成
+   SVG Encoder 参数数: 2,396,016
+   CAD Encoder 参数数: 5,924,950
+
+2. DeepCAD 权重加载完成，CAD Encoder/Decoder 已冻结
+
+3. 数据加载: batch_size=8
+   svg_view:    torch.Size([8, 400])
+   svg_command: torch.Size([8, 400])
+   svg_args:    torch.Size([8, 400, 8])
+   z_cad:       torch.Size([8, 256])  (预计算)
+
+4. 编码结果:
+   z_svg: torch.Size([1, 8, 256])  norm range=[14.5610, 15.5291]
+   z_cad: torch.Size([8, 256])  norm range=[4.7671, 5.8680]
+
+5. 对比损失:
+   loss:          2.0331
+   pos_sim:       0.0338
+   neg_sim:       0.0227
+   margin:        0.0111
+   temperature:   14.2857
+   期望 loss ≈ log(8) = 2.0794
+
+6. 反向传播:
+   SVG Encoder 有梯度: True (期望 True)
+   CAD Encoder 无梯度: True (期望 True)
+
+7. Decoder 推理:
+   command_logits: torch.Size([60, 8, 6])
+   args_logits:    torch.Size([60, 8, 16, 257])
+
+============================================================
+[OK] test_4 全部验证通过
+============================================================

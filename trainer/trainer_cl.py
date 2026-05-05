@@ -239,7 +239,7 @@ class TrainerContrastive:
         """执行一个训练步骤（前向传播 + 反向传播）。
 
         Args:
-            data: 一个 batch 的数据字典
+            data: 一个 batch 的数据字典，需包含 svg_view, svg_command, svg_args, z_cad
 
         Returns:
             tuple: (z_svg, loss_dict)
@@ -248,11 +248,9 @@ class TrainerContrastive:
         svg_view = data['svg_view'].cuda()
         svg_command = data['svg_command'].cuda()
         svg_args = data['svg_args'].cuda()
-        cad_command = data['cad_command'].cuda()
-        cad_args = data['cad_args'].cuda()
+        z_cad = data['z_cad'].cuda()  # 预提取的潜向量，无需重编码
 
         z_svg = self.net.forward_svg(svg_view, svg_command, svg_args)
-        z_cad = self.net.forward_cad(cad_command, cad_args)
 
         loss, loss_dict = self.loss_func(z_svg, z_cad)
         self.update_network({"loss_contrastive": loss})
@@ -265,7 +263,7 @@ class TrainerContrastive:
         """执行一个验证步骤（仅前向传播，不更新参数）。
 
         Args:
-            data: 一个 batch 的数据字典
+            data: 一个 batch 的数据字典，需包含 svg_view, svg_command, svg_args, z_cad
 
         Returns:
             tuple: (z_svg, loss_dict)
@@ -275,11 +273,9 @@ class TrainerContrastive:
             svg_view = data['svg_view'].cuda()
             svg_command = data['svg_command'].cuda()
             svg_args = data['svg_args'].cuda()
-            cad_command = data['cad_command'].cuda()
-            cad_args = data['cad_args'].cuda()
+            z_cad = data['z_cad'].cuda()  # 预提取的潜向量
 
             z_svg = self.net.forward_svg(svg_view, svg_command, svg_args)
-            z_cad = self.net.forward_cad(cad_command, cad_args)
             loss, loss_dict = self.loss_func(z_svg, z_cad)
 
         self.record_losses(loss_dict, 'val')
