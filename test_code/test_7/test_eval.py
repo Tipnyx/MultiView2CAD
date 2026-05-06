@@ -1,7 +1,16 @@
-"""test_5 评估: 训练好的 SVG Encoder + DeepCAD Decoder 端到端推理准确率
+"""test_7 评估: 训练好的 SVG Encoder + DeepCAD Decoder 端到端推理准确率
+z_cad 基线 + 预测结果保存
 
 用法:
-    python test_code/test_5/test_eval.py --svg_ckpt proj_log/contrastive_cl/model/latest.pth [--n_samples 1000]
+# 只在测试集上评估，全量
+python test_code/test_7/test_eval.py --svg_ckpt proj_log/contrastive_cl/model/latest.pth --split test
+
+# 只在训练集上评估，1000 样本，保存结果
+python test_code/test_7/test_eval.py --svg_ckpt proj_log/contrastive_cl/model/latest.pth --split train --n_samples 1000 --save_results
+
+# 训练+测试都评估，各 500 样本
+python test_code/test_7/test_eval.py --svg_ckpt proj_log/contrastive_cl/model/latest.pth --split both --n_samples 500
+
 """
 import sys
 import os
@@ -73,11 +82,12 @@ def compute_accuracies(pred_cmd, pred_args, gt_cmd, gt_args, valid_len, cmd_mask
 
 
 # ---- Evaluation ----
-def evaluate_on_split(sample_ids, model, data_root, cad_vec_z_dir, input_option, batch_size, device, cad_max_len, cmd_mask):
+def evaluate_on_split(sample_ids, model, data_root, cad_vec_z_dir, input_option, batch_size, device, cad_max_len, cmd_mask, save_dir=None):
     """Run inference on a list of data IDs and compute accuracies.
 
     Args:
         sample_ids: list of "sub/filename" IDs
+        save_dir: 如果指定，将预测的 CAD vec 保存为 h5 到此目录
     Returns:
         list of dicts: {id, valid_len, cmd_acc, param_acc}
     """
@@ -169,6 +179,20 @@ def evaluate_on_split(sample_ids, model, data_root, cad_vec_z_dir, input_option,
                 'param_acc': round(param_acc, 6),
             })
 
+            # Save predicted + GT CAD vec as h5
+            if save_dir is not None:
+                vlen = valid_lens[j]
+                out_vec = np.zeros((vlen, 17), dtype=np.int64)
+                out_vec[:, 0] = pred_cmd[j, :vlen]
+                out_vec[:, 1:] = pred_args[j, :vlen]
+                gt_vec_data = np.zeros((vlen, 17), dtype=np.int64)
+                gt_vec_data[:, 0] = gt_commands[j, :vlen]
+                gt_vec_data[:, 1:] = gt_args[j, :vlen]
+                fname = batch_ids[j].split('/')[1] + ".h5"
+                with h5py.File(os.path.join(save_dir, fname), "w") as fp:
+                    fp.create_dataset("out_vec", data=out_vec)
+                    fp.create_dataset("gt_vec", data=gt_vec_data)
+
     return results
 
 
@@ -248,9 +272,16 @@ def main():
     parser.add_argument('--svg_ckpt', type=str, required=True, help='Path to trained SVG encoder checkpoint')
     parser.add_argument('--deepcad_ckpt', type=str, default='deepcad_ae_ckpt/ckpt_epoch1000.pth')
     parser.add_argument('--data_root', type=str, default='data')
-    parser.add_argument('--n_samples', type=int, default=1000)
+    parser.add_argument('--split', type=str, default='both', choices=['train', 'test', 'both'],
+                        help='Which split to evaluate (default: both)')
+    parser.add_argument('--n_samples', type=int, default=None,
+                        help='Number of samples per split (default: all)')
     parser.add_argument('--batch_size', type=int, default=32)
     parser.add_argument('--device', type=str, default='cuda')
+    parser.add_argument('--save_results', action='store_true',
+                        help='Save predicted CAD vec as h5 files')
+    parser.add_argument('--exp_dir', type=str, default='proj_log/contrastive_cl',
+                        help='Experiment directory for saving results')
     args = parser.parse_args()
 
     project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -266,22 +297,18 @@ def main():
     # Load split
     with open(split_json) as f:
         split = json.load(f)
-    train_ids = split['train']
-    test_ids = split['test']
 
     # Build model
     cfg_deepcad = DeepCADConfig()
     cfg_svg = SVGConfig("4x")
     model = ContrastiveModel(cfg_deepcad, cfg_svg).to(device)
 
-    # Load DeepCAD weights (for decoder)
     print(f"加载 DeepCAD 权重: {deepcad_ckpt}")
     dckpt = torch.load(deepcad_ckpt, map_location=device)
     model.cad_encoder.load_state_dict(dckpt['model_state_dict'], strict=True)
     model.set_decoder(model.cad_encoder.decoder)
     model.freeze_cad_encoder()
 
-    # Load SVG encoder weights
     print(f"加载 SVG Encoder 权重: {svg_ckpt}")
     sckpt = torch.load(svg_ckpt, map_location=device)
     model.svg_encoder.load_state_dict(sckpt['svg_encoder_state_dict'])
@@ -291,76 +318,70 @@ def main():
 
     cmd_mask = CAD_CMD_ARGS_MASK.astype(bool)
 
-    # Evaluate on training subset (SVG → z_svg → decode)
-    n_eval = min(args.n_samples, len(train_ids), len(test_ids))
-    print(f"{'='*60}")
-    print(f"训练集评估 ({n_eval} 样本) — SVG→z_svg→Decode")
-    print(f"{'='*60}")
-    train_results = evaluate_on_split(
-        train_ids[:n_eval], model, data_root, cad_vec_z_dir,
-        "4x", args.batch_size, device, CAD_MAX_TOTAL_LEN, cmd_mask
-    )
+    # Determine which splits to evaluate
+    splits_to_run = ['train', 'test'] if args.split == 'both' else [args.split]
 
-    # Evaluate on test subset (SVG → z_svg → decode)
-    print(f"\n{'='*60}")
-    print(f"测试集评估 ({n_eval} 样本) — SVG→z_svg→Decode")
-    print(f"{'='*60}")
-    test_results = evaluate_on_split(
-        test_ids[:n_eval], model, data_root, cad_vec_z_dir,
-        "4x", args.batch_size, device, CAD_MAX_TOTAL_LEN, cmd_mask
-    )
+    all_merged = {}
+    for phase in splits_to_run:
+        ids = split[phase]
+        if args.n_samples is not None:
+            ids = ids[:args.n_samples]
+        n_eval = len(ids)
+        print(f"{'='*60}")
+        print(f"{phase} 评估 ({n_eval} 样本) — SVG→z_svg→Decode")
+        print(f"{'='*60}")
 
-    # ---- z_cad baseline: DeepCAD encoder z → decode (upper bound) ----
-    print(f"\n{'='*60}")
-    print(f"训练集 z_cad 基线评估 ({n_eval} 样本) — z_cad→Decode")
-    print(f"{'='*60}")
-    train_zcad = evaluate_zcad_baseline(
-        train_ids[:n_eval], model, data_root, cad_vec_z_dir,
-        args.batch_size, device, CAD_MAX_TOTAL_LEN, cmd_mask
-    )
+        save_dir = None
+        if args.save_results:
+            save_dir = os.path.join(project_root, args.exp_dir, f"{phase}_results")
+            os.makedirs(save_dir, exist_ok=True)
 
-    print(f"\n{'='*60}")
-    print(f"测试集 z_cad 基线评估 ({n_eval} 样本) — z_cad→Decode")
-    print(f"{'='*60}")
-    test_zcad = evaluate_zcad_baseline(
-        test_ids[:n_eval], model, data_root, cad_vec_z_dir,
-        args.batch_size, device, CAD_MAX_TOTAL_LEN, cmd_mask
-    )
+        svg_results = evaluate_on_split(
+            ids, model, data_root, cad_vec_z_dir,
+            "4x", args.batch_size, device, CAD_MAX_TOTAL_LEN, cmd_mask,
+            save_dir=save_dir
+        )
 
-    # Merge results
-    tr_df = pd.DataFrame(train_results)
-    te_df = pd.DataFrame(test_results)
-    tr_z_df = pd.DataFrame(train_zcad)
-    te_z_df = pd.DataFrame(test_zcad)
+        print(f"\n{'='*60}")
+        print(f"{phase} z_cad 基线评估 ({n_eval} 样本) — z_cad→Decode")
+        print(f"{'='*60}")
+        zcad_results = evaluate_zcad_baseline(
+            ids, model, data_root, cad_vec_z_dir,
+            args.batch_size, device, CAD_MAX_TOTAL_LEN, cmd_mask
+        )
 
-    # Merge on id
-    tr_merged = tr_df.merge(tr_z_df[['id', 'cmd_acc_zcad', 'param_acc_zcad']], on='id')
-    te_merged = te_df.merge(te_z_df[['id', 'cmd_acc_zcad', 'param_acc_zcad']], on='id')
+        svg_df = pd.DataFrame(svg_results)
+        zc_df = pd.DataFrame(zcad_results)
+        merged = svg_df.merge(zc_df[['id', 'cmd_acc_zcad', 'param_acc_zcad']], on='id')
+        all_merged[phase] = merged
 
+    # Summarize
     print(f"\n{'='*60}")
     print(f"汇总")
     print(f"{'='*60}")
     print(f"                {'z_svg解码':>28s}  {'z_cad解码(上限)':>28s}")
-    print(f"训练集  命令准确率: {tr_merged['cmd_acc'].mean():.4f}              {tr_merged['cmd_acc_zcad'].mean():.4f}")
-    print(f"训练集  参数准确率: {tr_merged['param_acc'].mean():.4f}              {tr_merged['param_acc_zcad'].mean():.4f}")
-    print(f"测试集  命令准确率: {te_merged['cmd_acc'].mean():.4f}              {te_merged['cmd_acc_zcad'].mean():.4f}")
-    print(f"测试集  参数准确率: {te_merged['param_acc'].mean():.4f}              {te_merged['param_acc_zcad'].mean():.4f}")
+    for phase in splits_to_run:
+        df = all_merged[phase]
+        print(f"{phase}集  命令准确率: {df['cmd_acc'].mean():.4f}              {df['cmd_acc_zcad'].mean():.4f}")
+        print(f"       参数准确率: {df['param_acc'].mean():.4f}              {df['param_acc_zcad'].mean():.4f}")
 
     # Save Excel
     out_dir = os.path.dirname(os.path.abspath(__file__))
     xlsx_path = os.path.join(out_dir, "test_7_eval_acc.xlsx")
     with pd.ExcelWriter(xlsx_path, engine='openpyxl') as writer:
-        tr_merged.to_excel(writer, sheet_name='训练集准确率', index=False)
-        te_merged.to_excel(writer, sheet_name='测试集准确率', index=False)
-
-        summary = pd.DataFrame({
-            'split': ['训练集', '测试集'],
-            'n_samples': [len(tr_merged), len(te_merged)],
-            'cmd_acc_svg': [tr_merged['cmd_acc'].mean(), te_merged['cmd_acc'].mean()],
-            'param_acc_svg': [tr_merged['param_acc'].mean(), te_merged['param_acc'].mean()],
-            'cmd_acc_zcad': [tr_merged['cmd_acc_zcad'].mean(), te_merged['cmd_acc_zcad'].mean()],
-            'param_acc_zcad': [tr_merged['param_acc_zcad'].mean(), te_merged['param_acc_zcad'].mean()],
-        })
+        summary_rows = []
+        for phase in splits_to_run:
+            df = all_merged[phase]
+            df.to_excel(writer, sheet_name=f'{phase}集准确率', index=False)
+            summary_rows.append({
+                'split': phase,
+                'n_samples': len(df),
+                'cmd_acc_svg': df['cmd_acc'].mean(),
+                'param_acc_svg': df['param_acc'].mean(),
+                'cmd_acc_zcad': df['cmd_acc_zcad'].mean(),
+                'param_acc_zcad': df['param_acc_zcad'].mean(),
+            })
+        summary = pd.DataFrame(summary_rows)
         summary.to_excel(writer, sheet_name='汇总', index=False)
 
     print(f"\n结果已保存至: {xlsx_path}")
