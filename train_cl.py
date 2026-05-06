@@ -98,6 +98,8 @@ def parse_args():
     parser.add_argument('--temperature', type=float, default=0.07)
     parser.add_argument('--grad_clip', type=float, default=1.0)
     parser.add_argument('--warmup_step', type=int, default=2000)
+    parser.add_argument('--lambda_mse', type=float, default=0.1,
+                        help='MSE auxiliary loss weight (0 = InfoNCE only)')
     parser.add_argument('--val_frequency', type=int, default=50)
     parser.add_argument('--save_frequency', type=int, default=10)
 

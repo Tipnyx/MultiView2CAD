@@ -255,9 +255,15 @@ class TrainerContrastive:
 
         with torch.cuda.amp.autocast():
             z_svg = self.net.forward_svg(svg_view, svg_command, svg_args)
-            loss, loss_dict = self.loss_func(z_svg, z_cad)
+            loss_infonce, loss_dict = self.loss_func(z_svg, z_cad)
+            loss_mse = nn.functional.mse_loss(z_svg.squeeze(0), z_cad)
+            lambda_mse = getattr(self.cfg, 'lambda_mse', 0.1)
+            loss_total = loss_infonce + lambda_mse * loss_mse
 
-        self.update_network({"loss_contrastive": loss})
+        loss_dict['loss_infonce'] = loss_infonce.detach()
+        loss_dict['loss_mse'] = loss_mse.detach()
+        loss_dict['loss_contrastive'] = loss_total.detach()
+        self.update_network({"loss_contrastive": loss_total})
         if self.clock.step % 10 == 0:
             self.record_losses(loss_dict, 'train')
 
@@ -280,7 +286,13 @@ class TrainerContrastive:
             z_cad = data['z_cad'].cuda()  # 预提取的潜向量
 
             z_svg = self.net.forward_svg(svg_view, svg_command, svg_args)
-            loss, loss_dict = self.loss_func(z_svg, z_cad)
+            loss_infonce, loss_dict = self.loss_func(z_svg, z_cad)
+            loss_mse = nn.functional.mse_loss(z_svg.squeeze(0), z_cad)
+            lambda_mse = getattr(self.cfg, 'lambda_mse', 0.1)
+            loss_total = loss_infonce + lambda_mse * loss_mse
 
+        loss_dict['loss_infonce'] = loss_infonce
+        loss_dict['loss_mse'] = loss_mse
+        loss_dict['loss_contrastive'] = loss_total
         self.record_losses(loss_dict, 'val')
         return z_svg, loss_dict
