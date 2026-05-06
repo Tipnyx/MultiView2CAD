@@ -54,52 +54,42 @@ class TrainClock:
 class SchedulerWrapper:
     """封装 GradualWarmupScheduler 模式的学习率调度器。
 
-    预热阶段线性增加学习率，之后使用指定的后置调度器。
+    预热阶段线性增加学习率，之后使用 CosineAnnealingLR 平滑衰减到 0。
 
     Args:
         optimizer: PyTorch 优化器
         multiplier: 预热阶段学习率缩放乘数
         warmup_step: 预热步数
-        after_scheduler: 预热完成后的学习率调度器，默认 StepLR(step_size=200, gamma=0.1)
+        total_steps: 总训练步数（用于余弦退火 T_max）
     """
-    def __init__(self, optimizer, multiplier, warmup_step, after_scheduler=None):
+    def __init__(self, optimizer, multiplier, warmup_step, total_steps):
         self.optimizer = optimizer
         self.multiplier = multiplier
         self.warmup_step = warmup_step
-        self.after_scheduler = after_scheduler or optim.lr_scheduler.StepLR(optimizer, step_size=200, gamma=0.1)
-        self.finished = False
+        self.total_steps = total_steps
         self.last_epoch = 0
+        self._base_lr = optimizer.param_groups[0]['lr']
 
     def step(self):
-        """执行一步学习率更新：预热阶段线性插值，之后委托给 after_scheduler。"""
+        """执行一步学习率更新：预热阶段线性插值，之后余弦退火。"""
         self.last_epoch += 1
         if self.last_epoch <= self.warmup_step:
             progress = self.last_epoch / self.warmup_step
-            lr = self.optimizer.param_groups[0]['lr'] * (self.multiplier * progress + (1 - progress))
+            lr = self._base_lr * (self.multiplier * progress + (1 - progress))
             for param_group in self.optimizer.param_groups:
                 param_group['lr'] = lr
-        elif not self.finished:
-            self.after_scheduler.step()
-            self.finished = True
         else:
-            self.after_scheduler.step()
+            # Cosine annealing: decays smoothly from base_lr to ~0
+            progress = (self.last_epoch - self.warmup_step) / max(1, self.total_steps - self.warmup_step)
+            lr = self._base_lr * 0.5 * (1 + np.cos(np.pi * min(progress, 1.0)))
+            for param_group in self.optimizer.param_groups:
+                param_group['lr'] = lr
 
     def state_dict(self):
-        """返回调度器状态字典，用于保存检查点。
-
-        Returns:
-            dict，包含 last_epoch 和 finished
-        """
-        return {'last_epoch': self.last_epoch, 'finished': self.finished}
+        return {'last_epoch': self.last_epoch}
 
     def load_state_dict(self, sd):
-        """从状态字典恢复调度器状态。
-
-        Args:
-            sd: 包含 last_epoch 和 finished 的字典
-        """
         self.last_epoch = sd['last_epoch']
-        self.finished = sd['finished']
 
 
 # ---- main trainer ----
@@ -163,11 +153,15 @@ class TrainerContrastive:
         """设置优化器（仅优化 SVG Encoder 参数）、AMP 和调度器。
 
         Args:
-            cfg: 配置对象，需包含 lr 和 warmup_step
+            cfg: 配置对象，需包含 lr, warmup_step, total_steps
         """
         self.optimizer = optim.Adam(self.net.svg_encoder.parameters(), cfg.lr)
         self.scaler = torch.cuda.amp.GradScaler()
-        self.scheduler = SchedulerWrapper(self.optimizer, 1.0, getattr(cfg, 'warmup_step', 2000))
+        self.scheduler = SchedulerWrapper(
+            self.optimizer, 1.0,
+            getattr(cfg, 'warmup_step', 2000),
+            cfg.total_steps,
+        )
 
     def save_ckpt(self, name=None):
         """保存检查点，包含时钟、SVG Encoder 权重、优化器和调度器状态。

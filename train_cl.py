@@ -1,6 +1,7 @@
 """
 Contrastive Learning training entry point.
 Aligns SVG encoder latent space with DeepCAD's frozen latent space.
+tensorboard --logdir=proj_log/contrastive_cl/log
 """
 import os
 import sys
@@ -10,6 +11,7 @@ from tqdm import tqdm
 
 import torch
 import numpy as np
+import json
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -89,7 +91,7 @@ def parse_args():
                         choices=['1x', '3x', '4x'])
 
     # Training
-    parser.add_argument('--batch_size', type=int, default=64)
+    parser.add_argument('--batch_size', type=int, default=32)
     parser.add_argument('--num_workers', type=int, default=4)
     parser.add_argument('--nr_epochs', type=int, default=1)
     parser.add_argument('--lr', type=float, default=1e-4)
@@ -139,6 +141,11 @@ def main():
     # Data config
     cfg.split_json = os.path.join(cfg.data_root, "train_val_test_split.json")
     cfg.cad_vec_z_dir = os.path.join(cfg.data_root, "cad_vec_z")
+
+    # Compute total training steps for LR scheduler
+    with open(cfg.split_json) as f:
+        n_train = len(json.load(f)['train'])
+    cfg.total_steps = (n_train // cfg.batch_size) * cfg.nr_epochs
 
     # Create trainer
     tr_agent = TrainerContrastive(cfg)
