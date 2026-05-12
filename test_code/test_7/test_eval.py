@@ -6,7 +6,7 @@ z_cad 基线 + 预测结果保存
 python test_code/test_7/test_eval.py --svg_ckpt proj_log/contrastive_cl/model/latest.pth --split test
 
 # 只在训练集上评估，1000 样本，保存结果
-python test_code/test_7/test_eval.py --svg_ckpt proj_log/contrastive_cl/model/latest.pth --split train --n_samples 1000 --save_results
+python test_code/test_7/test_eval.py --svg_ckpt proj_log/contrastive_cl/model/latest.pth --split test --n_samples 100 --save_results
 
 # 训练+测试都评估，各 500 样本
 python test_code/test_7/test_eval.py --svg_ckpt proj_log/contrastive_cl/model/latest.pth --split both --n_samples 500
@@ -83,43 +83,40 @@ def compute_accuracies(pred_cmd, pred_args, gt_cmd, gt_args, valid_len, cmd_mask
 
 # ---- Evaluation ----
 def evaluate_on_split(sample_ids, model, data_root, cad_vec_z_dir, input_option, batch_size, device, cad_max_len, cmd_mask, save_dir=None):
-    """Run inference on a list of data IDs and compute accuracies.
+    """Run inference on a list of data IDs: SVG→z_svg→decode + z_cad→decode 基线.
 
     Args:
         sample_ids: list of "sub/filename" IDs
         save_dir: 如果指定，将预测的 CAD vec 保存为 h5 到此目录
     Returns:
-        list of dicts: {id, valid_len, cmd_acc, param_acc}
+        tuple: (svg_results, zcad_results)
+            each is a list of dicts: {id, valid_len, cmd_acc, param_acc}
     """
-    from dataset.paired_dataset import PairedDataset
-
-    class _Cfg:
-        pass
-    cfg = _Cfg()
-    cfg.data_root = data_root
-    cfg.cad_vec_z_dir = cad_vec_z_dir
-    cfg.input_option = input_option
-    cfg.split_json = None  # we provide ids manually
-
-    # Create dataset with given ids
     import h5py
     svg_dir = os.path.join(data_root, "svg_vec")
     cad_dir = os.path.join(data_root, "cad_vec")
 
-    results = []
+    svg_results = []
+    zcad_results = []
     n = len(sample_ids)
 
     for i in tqdm(range(0, n, batch_size), desc="推理"):
         batch_ids = sample_ids[i:i + batch_size]
         B = len(batch_ids)
 
-        # Load SVG data
+        # ---- Load all per-sample data: SVG, CAD GT, z_cad ----
         svg_views, svg_commands, svg_args_list = [], [], []
-        for did in batch_ids:
+        z_cad_list = []
+        gt_commands = np.zeros((B, cad_max_len), dtype=np.int64)
+        gt_args = np.zeros((B, cad_max_len, CAD_N_ARGS), dtype=np.int64)
+        valid_lens = []
+
+        for j, did in enumerate(batch_ids):
             parts = did.split('/')
             sub, fname = parts[0], parts[1]
-            svg_npy = np.load(os.path.join(svg_dir, sub, fname + ".npy")).astype(np.int64)
 
+            # SVG
+            svg_npy = np.load(os.path.join(svg_dir, sub, fname + ".npy")).astype(np.int64)
             if input_option == "1x":
                 svg_views.append(torch.tensor(svg_npy[300:, 0]))
                 svg_commands.append(torch.tensor(svg_npy[300:, 1]))
@@ -133,67 +130,99 @@ def evaluate_on_split(sample_ids, model, data_root, cad_vec_z_dir, input_option,
                 svg_commands.append(torch.tensor(svg_npy[:, 1]))
                 svg_args_list.append(torch.tensor(svg_npy[:, 2:]))
 
-        svg_view = torch.nn.utils.rnn.pad_sequence(svg_views, batch_first=True, padding_value=PAD_VAL).to(device)
-        svg_command = torch.nn.utils.rnn.pad_sequence(svg_commands, batch_first=True, padding_value=PAD_VAL).to(device)
-        svg_args = torch.nn.utils.rnn.pad_sequence(svg_args_list, batch_first=True, padding_value=PAD_VAL).to(device)
-
-        # Load CAD ground truth
-        gt_commands = np.zeros((B, cad_max_len), dtype=np.int64)
-        gt_args = np.zeros((B, cad_max_len, CAD_N_ARGS), dtype=np.int64)
-        valid_lens = []
-
-        for j, did in enumerate(batch_ids):
-            parts = did.split('/')
-            sub, fname = parts[0], parts[1]
+            # CAD GT
             with h5py.File(os.path.join(cad_dir, sub, fname + ".h5"), "r") as fp:
                 vec = fp["vec"][:]
             S = min(vec.shape[0], cad_max_len)
             gt_commands[j, :S] = vec[:S, 0]
             gt_args[j, :S] = vec[:S, 1:]
-
             eos_pos = np.where(gt_commands[j] == CAD_EOS_IDX)[0]
             vlen = eos_pos[0].item() if len(eos_pos) > 0 else S
-            valid_lens.append(vlen + 1)  # +1 to include EOS
+            valid_lens.append(vlen + 1)
 
-        # Encode SVG → z_svg
+            # z_cad
+            z_h5_path = os.path.join(cad_vec_z_dir, sub, fname + ".h5")
+            with h5py.File(z_h5_path, "r") as fp:
+                z = torch.tensor(fp["cad_vec_z"][:], dtype=torch.float32)
+            z_cad_list.append(z)
+
+        svg_view = torch.nn.utils.rnn.pad_sequence(svg_views, batch_first=True, padding_value=PAD_VAL).to(device)
+        svg_command = torch.nn.utils.rnn.pad_sequence(svg_commands, batch_first=True, padding_value=PAD_VAL).to(device)
+        svg_args = torch.nn.utils.rnn.pad_sequence(svg_args_list, batch_first=True, padding_value=PAD_VAL).to(device)
+        z_cad_batch = torch.stack(z_cad_list).to(device).unsqueeze(0)  # (1, B, 256)
+
+        # ---- Decode from z_svg ----
         with torch.no_grad():
-            z_svg = model.forward_svg(svg_view, svg_command, svg_args)  # (1, B, 256)
+            z_svg = model.forward_svg(svg_view, svg_command, svg_args)
+            cmd_logits_svg, args_logits_svg = model.cad_decoder(z_svg)
+            cmd_logits_svg, args_logits_svg = _make_batch_first(cmd_logits_svg, args_logits_svg)
+        pred_cmd_svg = cmd_logits_svg.argmax(dim=-1).cpu().numpy()
+        pred_args_svg = args_logits_svg.argmax(dim=-1).cpu().numpy() - 1
 
-        # Decode → CAD
+        # ---- Decode from z_cad (baseline) ----
         with torch.no_grad():
-            cmd_logits, args_logits = model.cad_decoder(z_svg)  # S-first: (S, B, 6), (S, B, 16, 257)
-            cmd_logits, args_logits = _make_batch_first(cmd_logits, args_logits)  # (B, S, 6), (B, S, 16, 257)
-
-        pred_cmd = cmd_logits.argmax(dim=-1).cpu().numpy()      # (B, S)
-        pred_args = args_logits.argmax(dim=-1).cpu().numpy() - 1  # (B, S, 16), undo -1 offset
+            cmd_logits_ae, args_logits_ae = model.cad_decoder(z_cad_batch)
+            cmd_logits_ae, args_logits_ae = _make_batch_first(cmd_logits_ae, args_logits_ae)
+        pred_cmd_ae = cmd_logits_ae.argmax(dim=-1).cpu().numpy()
+        pred_args_ae = args_logits_ae.argmax(dim=-1).cpu().numpy() - 1
 
         for j in range(B):
-            cmd_acc, param_acc = compute_accuracies(
-                pred_cmd[j], pred_args[j], gt_commands[j], gt_args[j],
+            # Accuracies: SVG decode
+            cmd_acc_svg, param_acc_svg = compute_accuracies(
+                pred_cmd_svg[j], pred_args_svg[j], gt_commands[j], gt_args[j],
                 valid_lens[j], cmd_mask, tolerance=3
             )
-            results.append({
-                'id': batch_ids[j],
-                'valid_len': valid_lens[j],
-                'cmd_acc': round(cmd_acc, 6),
-                'param_acc': round(param_acc, 6),
+            svg_results.append({
+                'id': batch_ids[j], 'valid_len': valid_lens[j],
+                'cmd_acc': round(cmd_acc_svg, 6), 'param_acc': round(param_acc_svg, 6),
             })
 
-            # Save predicted + GT CAD vec as h5
+            # Accuracies: z_cad decode
+            cmd_acc_ae, param_acc_ae = compute_accuracies(
+                pred_cmd_ae[j], pred_args_ae[j], gt_commands[j], gt_args[j],
+                valid_lens[j], cmd_mask, tolerance=3
+            )
+            zcad_results.append({
+                'id': batch_ids[j], 'valid_len': valid_lens[j],
+                'cmd_acc_zcad': round(cmd_acc_ae, 6), 'param_acc_zcad': round(param_acc_ae, 6),
+            })
+
+            # Save h5: out_vec (SVG), out_vec_ae (z_cad), gt_vec
             if save_dir is not None:
                 vlen = valid_lens[j]
-                out_vec = np.zeros((vlen, 17), dtype=np.int64)
-                out_vec[:, 0] = pred_cmd[j, :vlen]
-                out_vec[:, 1:] = pred_args[j, :vlen]
+
+                def _make_vec(cmd, args):
+                    args = args.copy()
+                    for t in range(vlen):
+                        m = cmd_mask[cmd[t]]
+                        args[t, ~m] = PAD_VAL
+                    vec = np.zeros((vlen, 17), dtype=np.int64)
+                    vec[:, 0] = cmd
+                    vec[:, 1:] = args
+                    return vec
+
+                out_vec = _make_vec(pred_cmd_svg[j, :vlen], pred_args_svg[j, :vlen])
+                out_vec_ae = _make_vec(pred_cmd_ae[j, :vlen], pred_args_ae[j, :vlen])
                 gt_vec_data = np.zeros((vlen, 17), dtype=np.int64)
                 gt_vec_data[:, 0] = gt_commands[j, :vlen]
                 gt_vec_data[:, 1:] = gt_args[j, :vlen]
+
                 fname = batch_ids[j].split('/')[1] + ".h5"
+                z_svg_np = z_svg[0, j].cpu().numpy()
+                z_cad_np = z_cad_batch[0, j].cpu().numpy()
+                cos_sim = float(np.dot(z_svg_np, z_cad_np) /
+                               (np.linalg.norm(z_svg_np) * np.linalg.norm(z_cad_np) + 1e-12))
+                mse_err = float(np.mean((z_svg_np - z_cad_np) ** 2))
                 with h5py.File(os.path.join(save_dir, fname), "w") as fp:
                     fp.create_dataset("out_vec", data=out_vec)
+                    fp.create_dataset("out_vec_ae", data=out_vec_ae)
                     fp.create_dataset("gt_vec", data=gt_vec_data)
+                    fp.create_dataset("svg_vec_z", data=z_svg_np.round(5))
+                    fp.create_dataset("cad_vec_z", data=z_cad_np.round(5))
+                    fp.create_dataset("cos_sim", data=cos_sim)
+                    fp.create_dataset("mse_err", data=mse_err)
 
-    return results
+    return svg_results, zcad_results
 
 
 def evaluate_zcad_baseline(sample_ids, model, data_root, cad_vec_z_dir, batch_size, device, cad_max_len, cmd_mask):
@@ -328,7 +357,7 @@ def main():
             ids = ids[:args.n_samples]
         n_eval = len(ids)
         print(f"{'='*60}")
-        print(f"{phase} 评估 ({n_eval} 样本) — SVG→z_svg→Decode")
+        print(f"{phase} 评估 ({n_eval} 样本)")
         print(f"{'='*60}")
 
         save_dir = None
@@ -336,23 +365,15 @@ def main():
             save_dir = os.path.join(project_root, args.exp_dir, f"{phase}_results")
             os.makedirs(save_dir, exist_ok=True)
 
-        svg_results = evaluate_on_split(
+        svg_results, zcad_results = evaluate_on_split(
             ids, model, data_root, cad_vec_z_dir,
             "4x", args.batch_size, device, CAD_MAX_TOTAL_LEN, cmd_mask,
             save_dir=save_dir
         )
 
-        print(f"\n{'='*60}")
-        print(f"{phase} z_cad 基线评估 ({n_eval} 样本) — z_cad→Decode")
-        print(f"{'='*60}")
-        zcad_results = evaluate_zcad_baseline(
-            ids, model, data_root, cad_vec_z_dir,
-            args.batch_size, device, CAD_MAX_TOTAL_LEN, cmd_mask
-        )
-
         svg_df = pd.DataFrame(svg_results)
         zc_df = pd.DataFrame(zcad_results)
-        merged = svg_df.merge(zc_df[['id', 'cmd_acc_zcad', 'param_acc_zcad']], on='id')
+        merged = svg_df.merge(zc_df, on='id')
         all_merged[phase] = merged
 
     # Summarize

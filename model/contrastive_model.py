@@ -130,12 +130,12 @@ class ContrastiveLoss(nn.Module):
         N = z_svg.size(0)
 
         # Cosine similarity matrix: [N, N]
-        logit_scale = self.logit_scale.exp()
+        logit_scale = self.logit_scale.exp() # 这个是 可学习的温度参数，初始值为 1/temperature
         logits_svg2cad = logit_scale * (z_svg @ z_cad.t())
         logits_cad2svg = logit_scale * (z_cad @ z_svg.t())
 
         # Labels: diagonal is positive pair
-        labels = torch.arange(N, device=z_svg.device)
+        labels = torch.arange(N, device=z_svg.device) # 这个是
 
         loss_svg2cad = F.cross_entropy(logits_svg2cad, labels)
         loss_cad2svg = F.cross_entropy(logits_cad2svg, labels)

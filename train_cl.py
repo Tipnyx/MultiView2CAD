@@ -1,6 +1,7 @@
 """
 Contrastive Learning training entry point.
 Aligns SVG encoder latent space with DeepCAD's frozen latent space.
+python train_cl.py --nr_epochs 200 --batch_size 256 --save_frequency 50 --lambda_mse 0.1 --input_option 4x --exp_name cl_01mse_4x
 tensorboard --logdir=proj_log/contrastive_cl/log
 """
 import os
@@ -34,7 +35,7 @@ class DeepCADConfig:
         self.n_heads = 8
         self.dim_feedforward = 512
         self.d_model = 256
-        self.dropout = 0.1
+        self.dropout = 0.3
         self.dim_z = 256
         self.use_group_emb = True
 
@@ -93,15 +94,18 @@ def parse_args():
     # Training
     parser.add_argument('--batch_size', type=int, default=32)
     parser.add_argument('--num_workers', type=int, default=4)
-    parser.add_argument('--nr_epochs', type=int, default=1)
+    parser.add_argument('--nr_epochs', type=int, default=300) # 
     parser.add_argument('--lr', type=float, default=1e-4)
     parser.add_argument('--temperature', type=float, default=0.07)
     parser.add_argument('--grad_clip', type=float, default=1.0)
     parser.add_argument('--warmup_step', type=int, default=2000)
+    parser.add_argument('--min_lr_ratio', type=float, default=0.01,
+                        help='Minimum LR as fraction of base_lr (cosine floor)')
     parser.add_argument('--lambda_mse', type=float, default=0.1,
                         help='MSE auxiliary loss weight (0 = InfoNCE only)')
-    parser.add_argument('--val_frequency', type=int, default=50)
-    parser.add_argument('--save_frequency', type=int, default=10)
+    parser.add_argument('--val_frequency', type=int, default=5,
+                        help='Validate every N epochs')
+    parser.add_argument('--save_frequency', type=int, default=50)
 
     # Resume
     parser.add_argument('--continue', dest='cont', action='store_true')
@@ -171,6 +175,7 @@ def main():
 
     for e in range(clock.epoch, cfg.nr_epochs + 1):
         pbar = tqdm(train_loader)
+        epoch_losses = []
         for b, data in enumerate(pbar):
             _, loss_dict = tr_agent.train_func(data)
 
@@ -180,27 +185,35 @@ def main():
                 for k, v in loss_dict.items()
             }))
 
+            epoch_losses.append(loss_dict)
             clock.tick()
             tr_agent.update_learning_rate()
 
-            # Full validation
-            if clock.step % cfg.val_frequency == 0:
-                val_metrics = {'loss_contrastive': [], 'pos_sim': [], 'neg_sim': [], 'margin': []}
-                for val_data in val_loader:
-                    _, vd = tr_agent.val_func(val_data)
-                    for k in val_metrics:
-                        val_metrics[k].append(vd[k].item() if torch.is_tensor(vd[k]) else vd[k])
-                val_avg = {k: np.mean(v) for k, v in val_metrics.items()}
-                print(f"\n  [VAL step={clock.step}] loss={val_avg['loss_contrastive']:.4f}  "
-                      f"pos_sim={val_avg['pos_sim']:.4f}  neg_sim={val_avg['neg_sim']:.4f}  "
-                      f"margin={val_avg['margin']:.4f}")
+        # Epoch average
+        epoch_avg = {}
+        for k in epoch_losses[0].keys():
+            vals = [ld[k].item() if torch.is_tensor(ld[k]) else ld[k] for ld in epoch_losses]
+            epoch_avg[k] = np.mean(vals)
+        print(f"  [EPOCH {e} avg] " +
+              "  ".join(f"{k}={epoch_avg[k]:.4f}" for k in epoch_avg))
 
         clock.tock()
 
+        # Full validation every N epochs
+        if e % cfg.val_frequency == 0:
+            val_metrics = {}
+            for val_data in val_loader:
+                _, vd = tr_agent.val_func(val_data)
+                for k, v in vd.items():
+                    val = v.item() if torch.is_tensor(v) else v
+                    val_metrics.setdefault(k, []).append(val)
+            val_avg = {k: np.mean(v) for k, v in val_metrics.items()}
+            print(f"\n  [VAL epoch={e}] " +
+                  "  ".join(f"{k}={val_avg[k]:.4f}" for k in val_avg))
+
         if e % cfg.save_frequency == 0:
             tr_agent.save_ckpt()
-
-        tr_agent.save_ckpt('latest')
+            tr_agent.save_ckpt('latest')
 
 
 if __name__ == '__main__':
