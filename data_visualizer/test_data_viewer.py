@@ -130,7 +130,20 @@ class TestDataViewer(QWidget):
     # ------------------------------------------------------------------
 
     def load_dataset(self):
-        """Open split JSON, load train or test item list, jump to first item."""
+        """Open split JSON, select data split based on model results dir name."""
+        if self.model_results_dir is None:
+            QMessageBox.warning(self, "Hint", "Please load model results first.")
+            return
+
+        # Infer split from model results directory name
+        dir_name = os.path.basename(self.model_results_dir).lower()
+        if "train" in dir_name:
+            default_split = "train"
+            self.data_section = "Train"
+        else:
+            default_split = "test"
+            self.data_section = "Test"
+
         file_path, _ = QFileDialog.getOpenFileName(
             self, "Select Split JSON", self.data_dir, "JSON Files (*.json)"
         )
@@ -141,21 +154,15 @@ class TestDataViewer(QWidget):
             with open(file_path, 'r') as f:
                 data = json.load(f)
 
-            # Determine which split to use
-            if "test" in data and data["test"]:
-                items = data["test"]
-                self.data_section = "Test"
-            elif "train" in data and data["train"]:
-                items = data["train"]
-                self.data_section = "Train"
-            else:
-                QMessageBox.warning(self, "Error", "No 'test' or 'train' key found")
+            if default_split not in data or not data[default_split]:
+                QMessageBox.warning(
+                    self, "Error",
+                    f"Key '{default_split}' not found or empty in the JSON.\n"
+                    f"Expected split based on model results dir: {self.model_results_dir}"
+                )
                 return
 
-            if not items:
-                QMessageBox.warning(self, "Error", "Selected split is empty")
-                return
-
+            items = data[default_split]
             self.dataset_path = file_path
             self.test_items = items
             self.current_index = 0
