@@ -1,7 +1,7 @@
 """
 Contrastive Learning training entry point.
 Aligns SVG encoder latent space with DeepCAD's frozen latent space.
-python train_cl.py --nr_epochs 200 --batch_size 256 --save_frequency 50 --lambda_mse 0.1 --input_option 4x --exp_name cl_01mse_4x
+python train_cl.py --nr_epochs 300 --batch_size 256 --save_frequency 50 --lambda_mse 0.1 --input_option 4x --exp_name cl_01mse_4x_lr01 --min_lr_ratio 0.1
 tensorboard --logdir=proj_log/contrastive_cl/log
 """
 import os

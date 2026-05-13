@@ -8,8 +8,8 @@ python test_code/test_7/test_eval.py --svg_ckpt proj_log/contrastive_cl/model/la
 # 只在训练集上评估，1000 样本，保存结果
 python test_code/test_7/test_eval.py --svg_ckpt proj_log/contrastive_cl/model/latest.pth --split test --n_samples 100 --save_results
 
-# 训练+测试都评估，各 500 样本
-python test_code/test_7/test_eval.py --svg_ckpt proj_log/contrastive_cl/model/latest.pth --split both --n_samples 500
+# 训练+测试都评估，各 2000 样本
+python test_code/test_7/test_eval.py --svg_ckpt proj_log/cl_01mse_4x_lr10/model/ckpt_epoch301.pth --exp_dir proj_log/cl_01mse_4x_lr10 --split both --n_samples 2000 --save_results
 
 """
 import sys
@@ -388,7 +388,7 @@ def main():
 
     # Save Excel
     out_dir = os.path.dirname(os.path.abspath(__file__))
-    xlsx_path = os.path.join(out_dir, "test_7_eval_acc.xlsx")
+    xlsx_path = os.path.join(out_dir, f"{args.exp_dir.split('/')[-1]}.xlsx")
     with pd.ExcelWriter(xlsx_path, engine='openpyxl') as writer:
         summary_rows = []
         for phase in splits_to_run:
