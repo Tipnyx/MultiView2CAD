@@ -1,0 +1,237 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>Form</class>
+ <widget class="QWidget" name="Form">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>1200</width>
+    <height>800</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string>3D model viewer</string>
+  </property>
+  <layout class="QVBoxLayout" name="MainLayout_V">
+   <property name="spacing">
+    <number>0</number>
+   </property>
+   <property name="leftMargin">
+    <number>4</number>
+   </property>
+   <property name="topMargin">
+    <number>4</number>
+   </property>
+   <property name="rightMargin">
+    <number>4</number>
+   </property>
+   <property name="bottomMargin">
+    <number>4</number>
+   </property>
+   <item>
+    <layout class="QHBoxLayout" name="info_display_H" stretch="4,4,4,4,4,1">
+     <property name="spacing">
+      <number>4</number>
+     </property>
+     <item>
+      <widget class="QLabel" name="index_label">
+       <property name="text">
+        <string>Index:00000001.h5</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QLabel" name="cmd_acc_label">
+       <property name="text">
+        <string>Cmd Acc : NaN</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QLabel" name="param_acc_label">
+       <property name="text">
+        <string>Param Acc : NaN</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QLabel" name="seq_len_label">
+       <property name="text">
+        <string>Seq Length : NaN</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QLabel" name="pred_label">
+       <property name="text">
+        <string>SVG VecZ Predict</string>
+       </property>
+       <property name="alignment">
+        <set>Qt::AlignCenter</set>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QLabel" name="dataset_section_label">
+       <property name="text">
+        <string>Test</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="CentralDisplayLayout_H" stretch="5,5">
+     <property name="spacing">
+      <number>2</number>
+     </property>
+     <item>
+      <layout class="QHBoxLayout" name="svgview_display_H" stretch="2,2">
+       <property name="spacing">
+        <number>2</number>
+       </property>
+       <item>
+        <layout class="QVBoxLayout" name="verticalLayout_3">
+         <property name="spacing">
+          <number>1</number>
+         </property>
+         <item>
+          <widget class="QLabel" name="front_label">
+           <property name="text">
+            <string>Front</string>
+           </property>
+           <property name="alignment">
+            <set>Qt::AlignCenter</set>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QGraphicsView" name="front_view"/>
+         </item>
+         <item>
+          <widget class="QLabel" name="top_label">
+           <property name="text">
+            <string>Top</string>
+           </property>
+           <property name="alignment">
+            <set>Qt::AlignCenter</set>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QGraphicsView" name="top_view"/>
+         </item>
+        </layout>
+       </item>
+       <item>
+        <layout class="QVBoxLayout" name="verticalLayout_4">
+         <property name="spacing">
+          <number>1</number>
+         </property>
+         <item>
+          <widget class="QLabel" name="right_label">
+           <property name="text">
+            <string>Right</string>
+           </property>
+           <property name="alignment">
+            <set>Qt::AlignCenter</set>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QGraphicsView" name="right_view"/>
+         </item>
+         <item>
+          <widget class="QLabel" name="front_top_right_label">
+           <property name="text">
+            <string>FrontRightTop</string>
+           </property>
+           <property name="alignment">
+            <set>Qt::AlignCenter</set>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QGraphicsView" name="front_top_right_view"/>
+         </item>
+        </layout>
+       </item>
+      </layout>
+     </item>
+     <item>
+      <layout class="QVBoxLayout" name="model_display_V">
+       <property name="spacing">
+        <number>1</number>
+       </property>
+       <item>
+        <widget class="QWidget" name="GT_model" native="true"/>
+       </item>
+       <item>
+        <widget class="QWidget" name="Predict_model" native="true"/>
+       </item>
+      </layout>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="buttion_display_H">
+     <property name="spacing">
+      <number>3</number>
+     </property>
+     <item>
+      <widget class="QPushButton" name="prev_file_button">
+       <property name="text">
+        <string>prev</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="select_file_button">
+       <property name="text">
+        <string>select</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="next_file_button">
+       <property name="text">
+        <string>next</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="load_dataset_button">
+       <property name="text">
+        <string>Load Dataset</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="load_model_results_button">
+       <property name="text">
+        <string>Load Model Results</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="change_predict_button">
+       <property name="text">
+        <string>Change Predict</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="view_details_button">
+       <property name="text">
+        <string>View Details</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

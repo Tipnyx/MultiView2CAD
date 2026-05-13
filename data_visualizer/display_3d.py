@@ -69,9 +69,7 @@ class Display3DManager:
             self.pred_display.EraseAll()
 
     def display_models(self, vec_root, model_results_dir, batch_id, model_id):
-        """Load and render 3D models for both GT and prediction.
-
-        Tries model results H5 first, falls back to cad_vec for GT.
+        """Load model vectors and render GT (prediction is rendered separately).
 
         Args:
             vec_root: root directory for cad_vec H5 files
@@ -80,92 +78,81 @@ class Display3DManager:
             model_id: model identifier
 
         Returns:
-            (gt_vec, out_vec): numpy arrays or None for each
+            (gt_vec, out_vec, out_vec_ae): each can be None
         """
-        gt_vec_data = None
-        out_vec_data = None
+        gt_vec = None
+        out_vec = None
+        out_vec_ae = None
 
-        # 1. Try model results file first (has both gt_vec and out_vec)
+        # 1. Try model results H5 (has gt_vec, out_vec, out_vec_ae)
         if model_results_dir:
-            pred_h5_path = find_model_results_file(model_results_dir, model_id, batch_id)
-
-            if pred_h5_path and os.path.exists(pred_h5_path):
+            h5_path = find_model_results_file(model_results_dir, model_id, batch_id)
+            if h5_path and os.path.exists(h5_path):
                 try:
-                    with h5py.File(pred_h5_path, 'r') as fp:
+                    with h5py.File(h5_path, 'r') as fp:
                         if "gt_vec" in fp:
-                            gt_vec_data = fp["gt_vec"][:].astype(np.float64)
-                            print(f"Loaded gt_vec from model results: {pred_h5_path}")
-                        else:
-                            print(f"Key 'gt_vec' not found in model results: {pred_h5_path}")
-
+                            gt_vec = fp["gt_vec"][:].astype(np.float64)
                         if "out_vec" in fp:
-                            out_vec_data = fp["out_vec"][:].astype(np.float64)
-                            print(f"Loaded out_vec from model results: {pred_h5_path}")
-                        else:
-                            print(f"Key 'out_vec' not found in model results: {pred_h5_path}")
-
+                            out_vec = fp["out_vec"][:]
+                        if "out_vec_ae" in fp:
+                            out_vec_ae = fp["out_vec_ae"][:]
                 except Exception as e:
-                    print(f"Error reading data from {pred_h5_path}: {e}")
+                    print(f"Error reading model results: {e}")
 
-                # Render from loaded data
-                if gt_vec_data is not None:
-                    self._render_shape(gt_vec_data, self.gt_display)
-                if out_vec_data is not None:
-                    self._render_shape(out_vec_data, self.pred_display)
+                if gt_vec is not None:
+                    self._render_shape(gt_vec, self.gt_display)
 
         # 2. Fallback: load GT from cad_vec
-        if gt_vec_data is None:
+        if gt_vec is None:
             if batch_id:
-                gt_h5_path = os.path.join(vec_root, batch_id, f"{model_id}.h5")
+                gt_h5 = os.path.join(vec_root, batch_id, f"{model_id}.h5")
             else:
-                gt_h5_path = find_h5_file(model_id, vec_root)
+                gt_h5 = find_h5_file(model_id, vec_root)
+            if gt_h5 and os.path.exists(gt_h5):
+                gt_vec = self._load_vec_from_h5(gt_h5, "vec")
+                if gt_vec is not None:
+                    self._render_shape(gt_vec, self.gt_display)
 
-            if gt_h5_path and os.path.exists(gt_h5_path):
-                gt_vec_data = self._load_and_render(gt_h5_path, self.gt_display, "vec")
+        return gt_vec, out_vec, out_vec_ae
 
-        # 3. Fallback: load out_vec separately if not found yet
-        if out_vec_data is None and model_results_dir:
-            pred_h5_path = find_model_results_file(model_results_dir, model_id, batch_id)
-            if pred_h5_path and os.path.exists(pred_h5_path):
-                out_vec_data = self._load_and_render(pred_h5_path, self.pred_display, "out_vec")
+    def render_prediction(self, vec):
+        """Clear and render the prediction display with the given vector."""
+        if vec is not None:
+            self._render_shape(vec, self.pred_display)
 
-        return gt_vec_data, out_vec_data
+    def clear_prediction(self):
+        """Erase the prediction display."""
+        if self.pred_display is not None:
+            self.pred_display.EraseAll()
+            self.pred_display.Repaint()
 
-    def _load_and_render(self, h5_path, display_obj, vec_key="vec"):
-        """Load a vector from H5 and render it as a 3D shape.
+    def render_gt(self, vec):
+        """Clear and render the ground truth display with the given vector."""
+        if vec is not None:
+            self._render_shape(vec, self.gt_display)
 
-        Args:
-            h5_path: path to the H5 file
-            display_obj: OCC display object
-            vec_key: dataset key to read
+    def _load_vec_from_h5(self, h5_path, vec_key="vec"):
+        """Load a vector from H5 without rendering.
 
         Returns:
-            numpy array of the loaded vector, or None on failure
+            numpy array or None
         """
         try:
             with h5py.File(h5_path, 'r') as fp:
                 if vec_key in fp:
-                    vec = fp[vec_key][:].astype(np.float64)
-                    self._render_shape(vec, display_obj)
-                    return vec
-                else:
-                    print(f"Key '{vec_key}' not found in {h5_path}")
-                    # Try alternative keys containing 'vec'
-                    for key in fp.keys():
-                        if 'vec' in key.lower():
-                            vec = fp[key][:].astype(np.float64)
-                            self._render_shape(vec, display_obj)
-                            print(f"Using key '{key}' instead")
-                            return vec
+                    return fp[vec_key][:].astype(np.float64)
+                for key in fp.keys():
+                    if 'vec' in key.lower():
+                        return fp[key][:].astype(np.float64)
         except Exception as e:
-            print(f"Error loading h5 model from {h5_path}: {e}")
+            print(f"Error loading from {h5_path}: {e}")
         return None
 
     def _render_shape(self, vec, display_obj):
         """Render a CAD vector as a 3D shape on the given display."""
+        display_obj.EraseAll()
         try:
             shape = vec2CADsolid(vec)
-            display_obj.EraseAll()
             display_obj.DisplayShape(shape, update=True)
             QTimer.singleShot(50, lambda: self._delayed_fit_all(display_obj))
         except Exception as e:

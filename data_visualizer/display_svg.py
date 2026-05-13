@@ -2,7 +2,7 @@
 
 import os
 
-from PyQt5.QtWidgets import QGraphicsScene, QGraphicsView, QLabel
+from PyQt5.QtWidgets import QGraphicsScene
 from PyQt5.QtSvg import QGraphicsSvgItem
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QPainter
@@ -19,31 +19,18 @@ class SVGDisplayManager:
         self.scenes = {}
         self.view_widgets = {}
 
-    def setup_views(self, grid_layout):
-        """Create four labeled QGraphicsView widgets in a 2x2 grid.
+    def set_views(self, view_map):
+        """Attach pre-existing QGraphicsView widgets to this manager.
 
         Args:
-            grid_layout: QGridLayout to populate with labels and views
+            view_map: dict mapping view_name -> QGraphicsView
         """
-        for i, view_name in enumerate(self.VIEW_NAMES):
+        for view_name, view in view_map.items():
             scene = QGraphicsScene()
             self.scenes[view_name] = scene
-
-            view = QGraphicsView()
             view.setScene(scene)
-            view.setMinimumSize(400, 300)
             view.setRenderHint(QPainter.Antialiasing)
             view.setRenderHint(QPainter.SmoothPixmapTransform)
-
-            row = i // 2
-            col = i % 2
-
-            label = QLabel(view_name)
-            label.setAlignment(Qt.AlignCenter)
-            label.setContentsMargins(0, 1, 0, 1)
-            grid_layout.addWidget(label, row * 2, col)
-            grid_layout.addWidget(view, row * 2 + 1, col)
-
             self.view_widgets[view_name] = view
 
     def display_four_views(self, svg_root, batch_id, model_id):

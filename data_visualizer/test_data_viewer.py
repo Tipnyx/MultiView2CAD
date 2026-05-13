@@ -2,38 +2,29 @@
 """
 Test Data Viewer - PyQt5-based viewer for test data and model predictions.
 
-This tool allows users to visualize test data from a dataset JSON file,
-displaying four views (Front, Right, Top, FrontTopRight) on the left side,
-and ground truth vs model prediction 3D models on the right side.
-
 Usage:
-1. Run the script: python test_data_viewer.py
-2. Click "Load Dataset JSON" to select a dataset file (e.g., data/data_100000.json)
-3. Click "Load Model Results" to select model results directory (proj_log/.../test_results)
-4. Use Next/Previous buttons or arrow keys to navigate through test items
-
-Requirements: PyQt5, numpy, h5py, PythonOCC, cadlib
-TestDataViewer 主类现在专注于 UI 装配、数据加载和事件处理，将具体逻辑委托给上述子模块
+1. Run: python test_data_viewer.py
+2. Load Dataset: select a split JSON (e.g., data/train_val_test_split.json)
+3. Load Model Results: select results directory (proj_log/.../test_results)
+4. Navigate with prev/next/select buttons or arrow keys
+5. Toggle prediction source with "Change Predict" button
 """
 
 import sys
 import os
 import json
+import logging
 
-from PyQt5.QtWidgets import (
-    QWidget, QFileDialog,
-    QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
-    QSplitter, QMessageBox, QSizePolicy
-)
+from PyQt5.QtWidgets import QApplication, QWidget, QFileDialog, QMessageBox
 from PyQt5.QtCore import Qt, QEvent
-from PyQt5.QtGui import QFont
+from PyQt5 import uic
 
-# Allow imports from sibling modules and parent packages
+# Allow imports from parent package
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 # Suppress matplotlib DEBUG logging triggered by cadlib imports
-import logging
 logging.getLogger('matplotlib').setLevel(logging.WARNING)
+logging.getLogger('PyQt5.uic').setLevel(logging.WARNING)
 
 from data_visualizer.accuracy import compute_accuracy
 from data_visualizer.display_svg import SVGDisplayManager
@@ -41,297 +32,284 @@ from data_visualizer.display_3d import Display3DManager
 
 
 class TestDataViewer(QWidget):
-    """Main viewer widget for test data visualization.
-
-    Displays four SVG views on the left and two 3D models (GT + prediction)
-    on the right. Supports keyboard navigation and accuracy computation.
-    """
+    """Main viewer: loads UI from test_data_viewer.ui, wires up logic."""
 
     def __init__(self):
         super().__init__()
 
-        # Paths
-        self.base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        self.data_dir = os.path.join(self.base_dir, 'data')
-        self.svg_root = os.path.join(self.data_dir, 'svg_raw')
-        self.vec_root = os.path.join(self.data_dir, 'cad_vec')
+        # Load UI from Qt Designer file
+        ui_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_data_viewer.ui")
+        uic.loadUi(ui_path, self)
 
-        # Data state
+        # ---- Paths ----
+        self.base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.data_dir = os.path.join(self.base_dir, "data")
+        self.svg_root = os.path.join(self.data_dir, "svg_raw")
+        self.vec_root = os.path.join(self.data_dir, "cad_vec")
+
+        # ---- Data state ----
         self.dataset_path = None
-        self.test_items = []
+        self.test_items = []        # list of "sub/model_id" strings
         self.current_index = -1
         self.model_results_dir = None
+        self.data_section = "Test"   # "Train" or "Test"
 
-        # Accuracy state
-        self.current_gt_vec = None
-        self.current_out_vec = None
+        # ---- Loaded vectors for current item ----
+        self.current_gt_vec = None       # GT cad vector
+        self.current_out_vec = None      # SVG decode
+        self.current_out_vec_ae = None   # CAD decode (z_cad baseline)
 
-        # Sub-modules
+        # ---- Prediction display mode ----
+        self.pred_mode = "svg"  # "svg" or "cad"
+
+        # ---- Set up display sub-modules ----
+        self._setup_svg_views()
+        self._setup_3d()
+
+        # ---- Connect button signals ----
+        self._connect_signals()
+
+        # ---- Update UI to reflect initial pred mode ----
+        self._update_pred_mode_ui()
+
+    # ------------------------------------------------------------------
+    #  Sub-module setup
+    # ------------------------------------------------------------------
+
+    def _setup_svg_views(self):
+        """Attach pre-existing QGraphicsView widgets to SVGDisplayManager."""
+        view_map = {
+            "Front":          self.front_view,
+            "Right":          self.right_view,
+            "Top":            self.top_view,
+            "FrontTopRight":  self.front_top_right_view,
+        }
         self.svg_display = SVGDisplayManager()
+        self.svg_display.set_views(view_map)
+
+    def _setup_3d(self):
+        """Create OCC 3D canvases inside GT_model and Predict_model containers."""
         self.display_3d = Display3DManager()
-
-        # Build UI
-        self.init_ui()
+        self.display_3d.init(self.GT_model, self.Predict_model, self)
 
     # ------------------------------------------------------------------
-    #  UI construction
+    #  Signal connections
     # ------------------------------------------------------------------
 
-    def init_ui(self):
-        """Build the full user interface."""
-        self.setWindowTitle("Test Data Viewer")
-        self.setGeometry(100, 100, 1600, 900)
+    def _connect_signals(self):
+        self.prev_file_button.clicked.connect(self.prev_item)
+        self.next_file_button.clicked.connect(self.next_item)
+        self.select_file_button.clicked.connect(self.select_file)
+        self.load_dataset_button.clicked.connect(self.load_dataset)
+        self.load_model_results_button.clicked.connect(self.load_model_results)
+        self.change_predict_button.clicked.connect(self.toggle_predict_source)
 
-        # --- Left side: four SVG views ---
-        left_widget = QWidget()
-        left_layout = QVBoxLayout()
-        left_layout.setSpacing(1)
-        left_layout.setContentsMargins(0, 0, 0, 0)
+    # ------------------------------------------------------------------
+    #  Prediction source toggle
+    # ------------------------------------------------------------------
 
-        ## 视图标签
-        views_label = QLabel("Four Views")
-        views_label.setAlignment(Qt.AlignCenter)
-        views_label.setFont(QFont("Arial", 12, QFont.Bold))
-        views_label.setContentsMargins(0, 1, 0, 1)
-        left_layout.addWidget(views_label)
+    def toggle_predict_source(self):
+        """Switch prediction display between SVG decode and CAD decode."""
+        self.pred_mode = "cad" if self.pred_mode == "svg" else "svg"
+        self._update_pred_mode_ui()
 
-        ## 网格布局
-        from PyQt5.QtWidgets import QGridLayout
-        grid_layout = QGridLayout()
-        grid_layout.setSpacing(2)
-        grid_layout.setContentsMargins(1, 1, 1, 1)
-        self.svg_display.setup_views(grid_layout)
-        left_layout.addLayout(grid_layout)
+        vec = (self.current_out_vec if self.pred_mode == "svg"
+               else self.current_out_vec_ae)
+        if vec is not None:
+            self.display_3d.render_prediction(vec)
+        else:
+            self.display_3d.clear_prediction()
+        self._update_accuracy()
 
-        left_widget.setLayout(left_layout)
-        left_widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-
-        # --- Right side: two 3D viewports ---
-        right_widget = QWidget()
-        right_layout = QVBoxLayout()
-        right_layout.setSpacing(1)
-        right_layout.setContentsMargins(0, 0, 0, 0)
-
-        # Ground Truth
-        gt_widget = QWidget()
-        gt_layout = QVBoxLayout()
-        gt_layout.setSpacing(0)
-        gt_layout.setContentsMargins(0, 0, 0, 0)
-        gt_label = QLabel("Ground Truth")
-        gt_label.setAlignment(Qt.AlignCenter)
-        gt_label.setFont(QFont("Arial", 12, QFont.Bold))
-        gt_label.setContentsMargins(0, 1, 0, 1)
-        gt_layout.addWidget(gt_label)
-        self.gt_model = QWidget()
-        self.gt_model.setMinimumSize(400, 300)
-        self.gt_model.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        gt_layout.addWidget(self.gt_model)
-        gt_widget.setLayout(gt_layout)
-
-        # Prediction
-        pred_widget = QWidget()
-        pred_layout = QVBoxLayout()
-        pred_layout.setSpacing(0)
-        pred_layout.setContentsMargins(0, 0, 0, 0)
-        pred_label = QLabel("Model Prediction")
-        pred_label.setAlignment(Qt.AlignCenter)
-        pred_label.setFont(QFont("Arial", 12, QFont.Bold))
-        pred_label.setContentsMargins(0, 1, 0, 1)
-        pred_layout.addWidget(pred_label)
-        self.pred_model = QWidget()
-        self.pred_model.setMinimumSize(400, 300)
-        self.pred_model.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        pred_layout.addWidget(self.pred_model)
-        pred_widget.setLayout(pred_layout)
-
-        # Init 3D canvases inside the container widgets
-        self.display_3d.init(self.gt_model, self.pred_model, self)
-
-        # Splitter for GT / Prediction
-        splitter = QSplitter(Qt.Vertical)
-        splitter.addWidget(gt_widget)
-        splitter.addWidget(pred_widget)
-        splitter.setSizes([400, 400])
-
-        right_layout.addWidget(splitter)
-        right_widget.setLayout(right_layout)
-
-        # --- Main horizontal splitter ---
-        main_splitter = QSplitter(Qt.Horizontal)
-        main_splitter.addWidget(left_widget)
-        main_splitter.addWidget(right_widget)
-        main_splitter.setSizes([700, 700])
-
-        main_layout = QHBoxLayout()
-        main_layout.setSpacing(0)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.addWidget(main_splitter)
-
-        # --- Bottom control bar ---
-        control_widget = QWidget()
-        control_widget.setContentsMargins(0, 0, 0, 0)
-        control_widget.setFixedHeight(35)
-        control_layout = QHBoxLayout()
-        control_layout.setSpacing(3)
-        control_layout.setContentsMargins(5, 0, 5, 0)
-
-        self.load_dataset_btn = QPushButton("Load Dataset JSON")
-        self.load_dataset_btn.clicked.connect(self.load_dataset)
-        control_layout.addWidget(self.load_dataset_btn)
-
-        self.load_model_results_btn = QPushButton("Load Model Results")
-        self.load_model_results_btn.clicked.connect(self.load_model_results)
-        control_layout.addWidget(self.load_model_results_btn)
-
-        self.prev_btn = QPushButton("Previous")
-        self.prev_btn.clicked.connect(self.prev_item)
-        self.prev_btn.setEnabled(False)
-        control_layout.addWidget(self.prev_btn)
-
-        self.next_btn = QPushButton("Next")
-        self.next_btn.clicked.connect(self.next_item)
-        self.next_btn.setEnabled(False)
-        control_layout.addWidget(self.next_btn)
-
-        self.index_label = QLabel("No data loaded")
-        control_layout.addWidget(self.index_label)
-
-        self.status_label = QLabel("Ready")
-        control_layout.addWidget(self.status_label)
-
-        self.acc_label = QLabel("")
-        self.acc_label.setStyleSheet("color: #2196F3; font-weight: bold; margin-left: 8px;")
-        control_layout.addWidget(self.acc_label)
-
-        control_widget.setLayout(control_layout)
-
-        # --- Final vertical layout ---
-        final_layout = QVBoxLayout()
-        final_layout.setSpacing(0)
-        final_layout.setContentsMargins(1, 1, 1, 1)
-        final_layout.addLayout(main_layout)
-        final_layout.addWidget(control_widget)
-        self.setLayout(final_layout)
+    def _update_pred_mode_ui(self):
+        label = "SVG VecZ Predict" if self.pred_mode == "svg" else "CAD VecZ Predict"
+        self.pred_label.setText(label)
 
     # ------------------------------------------------------------------
     #  Data loading
     # ------------------------------------------------------------------
 
     def load_dataset(self):
-        """Open a file dialog to select and load a dataset JSON file."""
-        start_dir = self.data_dir if os.path.exists(self.data_dir) else ""
+        """Open split JSON, load train or test item list, jump to first item."""
         file_path, _ = QFileDialog.getOpenFileName(
-            self, "Select Dataset JSON File", start_dir, "JSON Files (*.json)"
+            self, "Select Split JSON", self.data_dir, "JSON Files (*.json)"
         )
+        if not file_path:
+            return
 
-        if file_path:
-            try:
-                with open(file_path, 'r') as f:
-                    data = json.load(f)
+        try:
+            with open(file_path, 'r') as f:
+                data = json.load(f)
 
-                if "test" not in data:
-                    QMessageBox.warning(self, "Error", "JSON file does not contain 'test' key")
-                    return
+            # Determine which split to use
+            if "test" in data and data["test"]:
+                items = data["test"]
+                self.data_section = "Test"
+            elif "train" in data and data["train"]:
+                items = data["train"]
+                self.data_section = "Train"
+            else:
+                QMessageBox.warning(self, "Error", "No 'test' or 'train' key found")
+                return
 
-                self.dataset_path = file_path
-                self.test_items = data["train"]
+            if not items:
+                QMessageBox.warning(self, "Error", "Selected split is empty")
+                return
 
-                if not self.test_items:
-                    QMessageBox.warning(self, "Error", "Test set is empty")
-                    return
+            self.dataset_path = file_path
+            self.test_items = items
+            self.current_index = 0
+            self._update_section_label()
+            self.display_current_item()
 
-                self.current_index = 0
-                self.prev_btn.setEnabled(True)
-                self.next_btn.setEnabled(True)
-                self.status_label.setText(f"Loaded {len(self.test_items)} test items")
-
-                self.display_current_item()
-
-            except Exception as e:
-                QMessageBox.critical(self, "Error", f"Failed to load dataset: {str(e)}")
+        except Exception as e:
+            QMessageBox.critical(self, "Error", f"Failed to load dataset: {e}")
 
     def load_model_results(self):
-        """Open a directory dialog to select model results directory."""
-        start_dir = os.path.join(self.base_dir, 'proj_log')
+        """Select model results directory (e.g., proj_log/.../test_results)."""
+        start_dir = os.path.join(self.base_dir, "proj_log")
         if not os.path.exists(start_dir):
             start_dir = self.base_dir
 
         dir_path = QFileDialog.getExistingDirectory(
-            self, "Select Model Results Directory (proj_log/.../test_results)", start_dir
+            self, "Select Model Results Directory", start_dir
         )
-
         if dir_path:
             self.model_results_dir = dir_path
-            self.status_label.setText(f"Model results: {os.path.basename(dir_path)}")
-
             if self.test_items and self.current_index >= 0:
                 self.display_current_item()
+
+    def select_file(self):
+        """Open an ad-hoc H5 file for viewing (bypasses dataset list).
+
+        Accepts cad_vec H5 (contains 'vec') or model-results H5 (contains
+        'gt_vec' / 'out_vec' / 'out_vec_ae').  Also tries to find SVGs
+        by inspecting the file path.
+        """
+        start_dir = self.data_dir if os.path.exists(self.data_dir) else self.base_dir
+        h5_path, _ = QFileDialog.getOpenFileName(
+            self, "Select H5 File", start_dir, "H5 Files (*.h5)"
+        )
+        if not h5_path:
+            return
+
+        # Parse model_id and batch_id from path
+        fname = os.path.basename(h5_path)
+        model_id = os.path.splitext(fname)[0]
+        parent_dir = os.path.basename(os.path.dirname(h5_path))
+        # Try to guess batch_id — if parent looks like a batch dir (4 digits)
+        batch_id = parent_dir if len(parent_dir) == 4 and parent_dir.isdigit() else ""
+
+        # Display SVGs
+        self.svg_display.display_four_views(self.svg_root, batch_id, model_id)
+
+        # Load vectors from the selected H5
+        import h5py
+        gt_vec = None
+        out_vec = None
+        out_vec_ae = None
+
+        try:
+            with h5py.File(h5_path, 'r') as fp:
+                for key in fp.keys():
+                    if key == "gt_vec" or key == "vec":
+                        gt_vec = fp[key][:]
+                    elif key == "out_vec":
+                        out_vec = fp[key][:]
+                    elif key == "out_vec_ae":
+                        out_vec_ae = fp[key][:]
+
+            # Render GT
+            if gt_vec is not None:
+                self.display_3d.render_gt(gt_vec)
+
+            # Store and render prediction
+            self.current_gt_vec = gt_vec
+            self.current_out_vec = out_vec
+            self.current_out_vec_ae = out_vec_ae
+
+            pred_vec = out_vec if self.pred_mode == "svg" else out_vec_ae
+            if pred_vec is not None:
+                self.display_3d.render_prediction(pred_vec)
+
+            # Update info labels
+            self.index_label.setText(f"Index:{model_id}.h5")
+            self.dataset_section_label.setText("--")
+            if gt_vec is not None:
+                self.seq_len_label.setText(f"Seq Length : {gt_vec.shape[0]}")
+            self._update_accuracy()
+
+        except Exception as e:
+            QMessageBox.critical(self, "Error", f"Failed to load H5: {e}")
 
     # ------------------------------------------------------------------
     #  Display orchestration
     # ------------------------------------------------------------------
 
     def display_current_item(self):
-        """Display the current test item: SVGs, 3D models, and accuracy."""
+        """Display SVGs, 3D models, and info for the current dataset item."""
         if self.current_index < 0 or self.current_index >= len(self.test_items):
             return
 
-        test_item = self.test_items[self.current_index]
-        self.setWindowTitle(
-            f"Test Data Viewer - {test_item} [{self.current_index + 1}/{len(self.test_items)}]"
-        )
-        self.index_label.setText(
-            f"Item {self.current_index + 1}/{len(self.test_items)}: {test_item}"
-        )
+        item = self.test_items[self.current_index]
 
         # Parse IDs
-        if '/' in test_item:
-            batch_id, model_id = test_item.split('/')
+        if '/' in item:
+            batch_id, model_id = item.split('/')
         else:
-            batch_id = ""
-            model_id = test_item
+            batch_id, model_id = "", item
 
-        # 1. Display four SVG views
+        # 1. SVGs
         self.svg_display.display_four_views(self.svg_root, batch_id, model_id)
 
-        # 2. Display 3D models, get loaded vectors
-        gt_vec, out_vec = self.display_3d.display_models(
+        # 2. 3D models — returns all three vectors, renders GT only
+        gt_vec, out_vec, out_vec_ae = self.display_3d.display_models(
             self.vec_root, self.model_results_dir, batch_id, model_id
         )
         self.current_gt_vec = gt_vec
         self.current_out_vec = out_vec
+        self.current_out_vec_ae = out_vec_ae
 
-        # 3. Compute and show accuracy
+        # 3. Render prediction based on current mode
+        pred_vec = out_vec if self.pred_mode == "svg" else out_vec_ae
+        if pred_vec is not None:
+            self.display_3d.render_prediction(pred_vec)
+
+        # 4. Update info labels
+        self.index_label.setText(f"Index:{model_id}.h5")
+        if gt_vec is not None:
+            self.seq_len_label.setText(f"Seq Length : {gt_vec.shape[0]}")
+        else:
+            self.seq_len_label.setText("Seq Length : NaN")
         self._update_accuracy()
 
-        # Update navigation buttons
-        self.prev_btn.setEnabled(self.current_index > 0)
-        self.next_btn.setEnabled(self.current_index < len(self.test_items) - 1)
-
     def _update_accuracy(self):
-        """Compute accuracy from loaded vectors and update the label."""
-        if self.current_gt_vec is None or self.current_out_vec is None:
-            self.acc_label.setText("")
+        """Compute and display accuracy from the currently active prediction."""
+        pred_vec = (self.current_out_vec if self.pred_mode == "svg"
+                    else self.current_out_vec_ae)
+        if self.current_gt_vec is None or pred_vec is None:
+            self.cmd_acc_label.setText("Cmd Acc : NaN")
+            self.param_acc_label.setText("Param Acc : NaN")
             return
 
-        cmd_acc, param_acc = compute_accuracy(self.current_gt_vec, self.current_out_vec)
-        self.acc_label.setText(
-            f"Cmd Acc: {cmd_acc:.2%}  |  Param Acc: {param_acc:.2%}"
-        )
+        cmd_acc, param_acc = compute_accuracy(self.current_gt_vec, pred_vec)
+        self.cmd_acc_label.setText(f"Cmd Acc : {cmd_acc:.2%}")
+        self.param_acc_label.setText(f"Param Acc : {param_acc:.2%}")
+
+    def _update_section_label(self):
+        self.dataset_section_label.setText(self.data_section)
 
     # ------------------------------------------------------------------
     #  Navigation
     # ------------------------------------------------------------------
 
     def prev_item(self):
-        """Navigate to the previous test item."""
         if not self.test_items or self.current_index <= 0:
             return
         self.current_index -= 1
         self.display_current_item()
 
     def next_item(self):
-        """Navigate to the next test item."""
         if not self.test_items or self.current_index >= len(self.test_items) - 1:
             return
         self.current_index += 1
@@ -342,20 +320,16 @@ class TestDataViewer(QWidget):
     # ------------------------------------------------------------------
 
     def showEvent(self, event):
-        """Handle window show: adjust 3D views."""
         super().showEvent(event)
         self.display_3d.handle_show_event()
 
     def resizeEvent(self, event):
-        """Handle window resize: adjust both 3D and SVG views."""
         super().resizeEvent(event)
         self.display_3d.handle_resize_event()
         self.svg_display.resize_views()
 
     def keyPressEvent(self, event):
-        """Keyboard shortcuts for navigation."""
         key = event.key()
-
         if key == Qt.Key_Left or key == Qt.Key_P:
             self.prev_item()
         elif key == Qt.Key_Right or key == Qt.Key_N:
@@ -372,7 +346,7 @@ class TestDataViewer(QWidget):
             super().keyPressEvent(event)
 
     def eventFilter(self, watched, event):
-        """Capture keyboard events from 3D canvases and redirect to main handler."""
+        """Redirect key events from 3D canvases to the main handler."""
         if event.type() == QEvent.KeyPress:
             if watched in [self.display_3d.gt_canvas, self.display_3d.pred_canvas]:
                 self.keyPressEvent(event)
@@ -380,4 +354,8 @@ class TestDataViewer(QWidget):
         return super().eventFilter(watched, event)
 
 
-
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    viewer = TestDataViewer()
+    viewer.show()
+    sys.exit(app.exec_())
